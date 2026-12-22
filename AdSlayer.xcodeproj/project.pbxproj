@@ -14,6 +14,8 @@
 		FC51F54D1CB9F1953C2F4999 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 779D4D099006ED13015FFEF2 /* Models.swift */; };
 		42BA3C4461A62D28EE24F337 /* QueryEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21E83B615A2349D53062D70C /* QueryEngine.swift */; };
 		5214BAD57CC966C04A58A991 /* Scanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6119E73FE53413125CE0E22 /* Scanner.swift */; };
+		C9037FB7003527E702CD5E02 /* AdSlayerCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 64133D2BCDD72274D4723519 /* AdSlayerCore.framework */; };
+		1C0DAA065C780DCC7E4AFB67 /* AdSlayerCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 64133D2BCDD72274D4723519 /* AdSlayerCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -44,10 +46,25 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C9037FB7003527E702CD5E02 /* AdSlayerCore.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		D57CD2FE93D189722AC1A665 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				1C0DAA065C780DCC7E4AFB67 /* AdSlayerCore.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXGroup section */
 		2B731CEFC6751AAE0EC69B98 = {
@@ -100,6 +117,7 @@
 				B73F1C99FFF13D8A9C9311BE /* Sources */,
 				3F82C27E3C7B567E21C44CAB /* Frameworks */,
 				2C1156890D363093859B5F7C /* Resources */,
+				D57CD2FE93D189722AC1A665 /* Embed Frameworks */,
 			);
 			buildRules = (
 			);
@@ -239,9 +257,14 @@
 				CODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.adslayer.app;
 				PRODUCT_NAME = AdSlayer;
 				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -251,9 +274,14 @@
 				CODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.adslayer.app;
 				PRODUCT_NAME = AdSlayer;
 				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};

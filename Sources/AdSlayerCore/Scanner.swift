@@ -39,15 +39,14 @@ public final class Scanner {
     static let strongKeywords: [String] = [
         "ksadsdk", "ksad", "gdt", "gdtad", "tadcache", "tad", "pangle", "csj", "bytedance",
         "splashad", "splash", "bootimage", "launchad", "adcache", "adsdk", "ad_sdk",
-        "admob", "unityads", "unityads", "vungle", "applovin", "inmobi", "mopub", "adcolony",
+        "admob", "unityads", "vungle", "applovin", "inmobi", "mopub", "adcolony",
         "kwad", "tencentad", "tencent_ad", "mediav", "sigmob", "mintegral", "chartboost",
         "googletagmanager", "campaign", "interstitial", "rewarded",
     ]
     static let weakKeywords: [String] = [
         "ad", "ads", "advert", "promo", "promotion", "banner", "sponsor", "popup",
-        "interstitial", "market", "recommend",
+        "market", "recommend",
     ]
-    static let adExtensions: Set<String> = ["png","jpg","jpeg","webp","gif","mp4","mov","webm","m3u8","js","json","zip","bin"]
 
     private let fm = FileManager.default
 
@@ -82,7 +81,7 @@ public final class Scanner {
                 guard lstat(p, &st) == 0 else { continue }
                 let isDir = (st.st_mode & S_IFMT) == S_IFDIR
                 if isDir {
-                    let (score, reasons) = scoreDirectory(name: name, path: p, dir: dir)
+                    let (score, reasons) = scoreDirectory(name: name, path: p)
                     if score >= 40 {
                         let (fc, bytes, samples) = shallowStats(p)
                         out.append(Candidate(
@@ -115,7 +114,7 @@ public final class Scanner {
         return (fc, bytes, samples)
     }
 
-    private func scoreDirectory(name: String, path: String, dir: String) -> (Int, [String]) {
+    private func scoreDirectory(name: String, path: String) -> (Int, [String]) {
         let lname = name.lowercased()
         let rel = path.lowercased()
         var score = 0
@@ -129,18 +128,33 @@ public final class Scanner {
         // Typical ad caches live under these parents.
         if rel.contains("/library/caches/") || rel.contains("/tmp/") { score += 15; reasons.append("inside Caches/tmp (typical ad SDK cache location)") }
         if rel.contains("/documents/") { score += 5; reasons.append("inside Documents") }
-        // Size/shape signals: many small images.
-        if let _ = Self.adExtensions.first(where: { lname.hasSuffix("." + $0) }) {
-            // mostly used at file-level; skip
-        }
         return (min(100, score), reasons)
     }
 }
 
 /// Pluggable identity lookup so Scanner stays testable off-device.
 public enum Locate {
-    nonisolated(unsafe) public static var bundleIdLookup: (String) -> String? = { _ in nil }
-    nonisolated(unsafe) public static var appNameLookup: (String) -> String? = { _ in nil }
+    nonisolated(unsafe) public static var bundleIdLookup: (String) -> String? = { Locate.metadataIdentifier(container: $0) }
+    nonisolated(unsafe) public static var appNameLookup: (String) -> String? = { Locate.displayName(container: $0) }
     public static func bundleId(forContainer root: String) -> String? { bundleIdLookup(root) }
     public static func appName(forContainer root: String) -> String? { appNameLookup(root) }
+
+    /// Read the bundle identifier from a data container's metadata plist:
+    ///   <container>/.com.apple.mobile_container_manager.metadata.plist
+    ///   -> MCMMetadataIdentifier (e.g. "com.example.app")
+    public static func metadataIdentifier(container: String) -> String? {
+        let path = (container as NSString).appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
+        guard let dict = NSDictionary(contentsOfFile: path) else { return nil }
+        return dict["MCMMetadataIdentifier"] as? String
+    }
+
+    /// Display name when the container metadata carries an embedded Info.plist.
+    public static func displayName(container: String) -> String? {
+        let path = (container as NSString).appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
+        guard let dict = NSDictionary(contentsOfFile: path) else { return nil }
+        guard let data = dict["MCMMetadataInfoPlist"] as? Data,
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let info = plist as? [String: Any] else { return nil }
+        return (info["CFBundleDisplayName"] ?? info["CFBundleName"]) as? String
+    }
 }

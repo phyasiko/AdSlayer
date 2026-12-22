@@ -14,7 +14,7 @@ STRONG = ["ksadsdk","ksad","gdt","gdtad","tadcache","tad","pangle","csj","byteda
           "kwad","tencentad","tencent_ad","mediav","sigmob","mintegral","chartboost",
           "googletagmanager","campaign","interstitial","rewarded"]
 WEAK = ["ad","ads","advert","promo","promotion","banner","sponsor","popup",
-        "interstitial","market","recommend"]
+        "market","recommend"]
 
 def score(depth, path):
     name = os.path.basename(path).lower()

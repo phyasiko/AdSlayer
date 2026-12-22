@@ -38,17 +38,25 @@ struct ScanView: View {
                             .font(.caption).foregroundStyle(.secondary)
                         Button("取消") { model.cancelScan() }
                     } else {
-                        Button("开始扫描") { model.startScan(deep: deep) }
+                        Button(model.report == nil ? "开始扫描" : "重新扫描") { model.startScan(deep: deep) }
                             .buttonStyle(.borderedProminent)
                     }
                 }
                 Section("日志") {
-                    ForEach(model.logs.suffix(30), id: \.self) { l in
+                    ForEach(Array(model.logs.suffix(30).enumerated()), id: \.offset) { _, l in
                         Text(l).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
             }
             .navigationTitle("AdSlayer")
+            .alert("错误", isPresented: Binding(
+                get: { model.errorText != nil },
+                set: { if !$0 { model.errorText = nil } }
+            )) {
+                Button("好", role: .cancel) { model.errorText = nil }
+            } message: {
+                Text(model.errorText ?? "")
+            }
         }
     }
 }
@@ -92,11 +100,23 @@ struct ListView: View {
                 }
                 .fileImporter(isPresented: $showImporter,
                               allowedContentTypes: [.json]) { result in
-                    if case .success(let url) = result {
-                        if url.startAccessingSecurityScopedResource() {
-                            defer { url.stopAccessingSecurityScopedResource() }
-                            if let data = try? Data(contentsOf: url) { model.importReport(data) }
+                    switch result {
+                    case .success(let url):
+                        // 文件读取放到后台线程，超时/大文件时不阻塞主线程；回调回主线程更新 @Published。
+                        let accessing = url.startAccessingSecurityScopedResource()
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            let data = try? Data(contentsOf: url)
+                            if accessing { url.stopAccessingSecurityScopedResource() }
+                            DispatchQueue.main.async {
+                                if let data = data {
+                                    model.importReport(data)
+                                } else {
+                                    model.errorText = "无法读取所选 JSON 文件"
+                                }
+                            }
                         }
+                    case .failure(let error):
+                        model.errorText = "导入失败: \(error.localizedDescription)"
                     }
                 }
         }
@@ -128,12 +148,37 @@ struct ListView: View {
               let data = try? Exporter.export(report) else { return }
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("adslayer-scan-\(Int(Date().timeIntervalSince1970)).json")
-        try? data.write(to: tmp)
+        do {
+            try data.write(to: tmp)
+        } catch {
+            model.errorText = "write export failed: \(error.localizedDescription)"
+            return
+        }
         let av = UIActivityViewController(activityItems: [tmp], applicationActivities: nil)
-        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-           let root = scene.keyWindow?.rootViewController {
+        av.completionWithItemsHandler = { _, _, _, _ in
+            try? FileManager.default.removeItem(at: tmp)
+        }
+        if let root = Self.topViewController() {
+            // iPad: UIActivityViewController 以 popover 呈现，必须给 sourceView + sourceRect，否则崩溃。
+            if let pop = av.popoverPresentationController {
+                pop.sourceView = root.view
+                pop.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 0, height: 0)
+                pop.permittedArrowDirections = []
+            }
             root.present(av, animated: true)
         }
+    }
+
+    /// iOS 15+ keyWindow is deprecated; use the active foreground window scene.
+    private static func topViewController() -> UIViewController? {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        var top = scene?.windows.first { $0.isKeyWindow }?.rootViewController
+            ?? scene?.windows.first?.rootViewController
+        while let p = top?.presentedViewController { top = p }
+        return top
     }
 }
 
@@ -151,12 +196,17 @@ struct LockView: View {
                         .disabled(model.report == nil)
                     Button("回滚（恢复权限）") { model.rollbackLocks() }
                 }
+                if let e = model.errorText {
+                    Section("错误") {
+                        Text(e).foregroundStyle(.red).font(.footnote)
+                    }
+                }
                 Section("说明") {
                     Text("锁死 = 清空目录 + chmod 0555 + 只读占位文件。\n对纯联网实时下发的广告无效（iOS 权限层拦不住）。")
                         .font(.footnote)
                 }
                 Section("日志") {
-                    ForEach(model.logs.suffix(20), id: \.self) { l in
+                    ForEach(Array(model.logs.suffix(20).enumerated()), id: \.offset) { _, l in
                         Text(l).font(.caption2).foregroundStyle(.secondary)
                     }
                 }

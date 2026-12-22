@@ -40,10 +40,10 @@ public final class Locker {
 
         let record = LockRecord(
             path: path,
-            originalMode: st.st_mode & 0o7777,
+            originalMode: UInt16(st.st_mode & 0o7777),
             originalOwner: "\(st.st_uid):\(st.st_gid)",
             existedBefore: true,
-            fileCount: 0,
+            fileCount: candidate.fileCount,
             cleared: false
         )
 
@@ -66,12 +66,12 @@ public final class Locker {
                                            contents: Data("locked by AdSlayer\n".utf8))
             chmod(marker, 0o444)
             // 3. chmod dir 0555 -> SDK cannot write/create/unlink ad assets
-            chmod(path, 0o555)
+            guard chmod(path, 0o555) == 0 else { return nil }
             var r = record; r.cleared = cleared
             return r
         } else {
             // single file: lock read-only (weak; kept for completeness)
-            chmod(path, 0o444)
+            guard chmod(path, 0o444) == 0 else { return nil }
             return record
         }
     }
@@ -90,9 +90,11 @@ public final class Locker {
     /// Restore a set of previously locked entries using the saved LockRecords.
     public func rollback(_ records: [LockRecord]) {
         for r in records {
-            // Restore permissions; contents that were cleared can't be undeleted here.
-            _ = r
+            // Restore original permissions first, then remove our marker file.
+            // Contents that were cleared can't be undeleted here.
             chmod(r.path, mode_t(r.originalMode))
+            let marker = (r.path as NSString).appendingPathComponent(".adslayer-lock")
+            try? FileManager.default.removeItem(atPath: marker)
         }
     }
 

@@ -47,6 +47,11 @@ SOURCES_PHASE_APP = oid("sourcesphase:app")
 RESOURCES_PHASE_APP = oid("resourcesphase:app")
 SOURCES_PHASE_CORE = oid("sourcesphase:core")
 FRAMEWORKS_PHASE_APP = oid("frameworksphase:app")
+EMBED_PHASE_APP = oid("embedphase:app")
+
+# Link + embed the AdSlayerCore.framework into the app bundle
+BUILD_FILE_LINK_CORE = oid("build:link:core")
+BUILD_FILE_EMBED_CORE = oid("build:embed:core")
 
 PROJ_CONFIGLIST = oid("projconfiglist")
 TARGET_CONFIGLIST_APP = oid("targetconfiglist:app")
@@ -77,6 +82,9 @@ for f in APP_FILES:
     build_files.append(f'''\t\t{build_file("app:" + f)} /* {f} in Sources */ = {{isa = PBXBuildFile; fileRef = {ref(f)} /* {f} */; }};''')
 for f in CORE_FILES:
     build_files.append(f'''\t\t{build_file("core:" + f)} /* {f} in Sources */ = {{isa = PBXBuildFile; fileRef = {ref("core:" + f)} /* {f} */; }};''')
+
+build_files.append(f'''\t\t{BUILD_FILE_LINK_CORE} /* AdSlayerCore.framework in Frameworks */ = {{isa = PBXBuildFile; fileRef = {CORE_PRODUCT} /* AdSlayerCore.framework */; }};''')
+build_files.append(f'''\t\t{BUILD_FILE_EMBED_CORE} /* AdSlayerCore.framework in Embed Frameworks */ = {{isa = PBXBuildFile; fileRef = {CORE_PRODUCT} /* AdSlayerCore.framework */; settings = {{ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }}; }};''')
 
 app_source_refs = "\n".join(f'\t\t\t\t{build_file("app:" + f)} /* {f} in Sources */,' for f in APP_FILES)
 core_source_refs = "\n".join(f'\t\t\t\t{build_file("core:" + f)} /* {f} in Sources */,' for f in CORE_FILES)
@@ -119,10 +127,25 @@ pbx = f'''// !$*UTF8*$!
 \t\t\tisa = PBXFrameworksBuildPhase;
 \t\t\tbuildActionMask = 2147483647;
 \t\t\tfiles = (
+\t\t\t\t{BUILD_FILE_LINK_CORE} /* AdSlayerCore.framework in Frameworks */,
 \t\t\t);
 \t\t\trunOnlyForDeploymentPostprocessing = 0;
 \t\t}};
 /* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+\t\t{EMBED_PHASE_APP} /* Embed Frameworks */ = {{
+\t\t\tisa = PBXCopyFilesBuildPhase;
+\t\t\tbuildActionMask = 2147483647;
+\t\t\tdstPath = "";
+\t\t\tdstSubfolderSpec = 10;
+\t\t\tfiles = (
+\t\t\t\t{BUILD_FILE_EMBED_CORE} /* AdSlayerCore.framework in Embed Frameworks */,
+\t\t\t);
+\t\t\tname = "Embed Frameworks";
+\t\t\trunOnlyForDeploymentPostprocessing = 0;
+\t\t}};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXGroup section */
 \t\t{MAIN_GROUP} = {{
@@ -169,6 +192,7 @@ pbx = f'''// !$*UTF8*$!
 \t\t\t\t{SOURCES_PHASE_APP} /* Sources */,
 \t\t\t\t{FRAMEWORKS_PHASE_APP} /* Frameworks */,
 \t\t\t\t{RESOURCES_PHASE_APP} /* Resources */,
+\t\t\t\t{EMBED_PHASE_APP} /* Embed Frameworks */,
 \t\t\t);
 \t\t\tbuildRules = (
 \t\t\t);
@@ -302,9 +326,14 @@ pbx = f'''// !$*UTF8*$!
 \t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = Config/Info.plist;
+\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
+\t\t\t\t\t"$(inherited)",
+\t\t\t\t\t"@executable_path/Frameworks",
+\t\t\t\t);
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.adslayer.app;
 \t\t\t\tPRODUCT_NAME = AdSlayer;
 \t\t\t\tSWIFT_VERSION = 5.0;
+\t\t\t\tTARGETED_DEVICE_FAMILY = "1,2";
 \t\t\t}};
 \t\t\tname = Debug;
 \t\t}};
@@ -314,9 +343,14 @@ pbx = f'''// !$*UTF8*$!
 \t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = Config/Info.plist;
+\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
+\t\t\t\t\t"$(inherited)",
+\t\t\t\t\t"@executable_path/Frameworks",
+\t\t\t\t);
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.adslayer.app;
 \t\t\t\tPRODUCT_NAME = AdSlayer;
 \t\t\t\tSWIFT_VERSION = 5.0;
+\t\t\t\tTARGETED_DEVICE_FAMILY = "1,2";
 \t\t\t}};
 \t\t\tname = Release;
 \t\t}};

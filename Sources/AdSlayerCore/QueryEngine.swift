@@ -51,7 +51,11 @@ public final class MCM {
 
     private var token: Int64 = -1
     private let semaphore = DispatchSemaphore(value: 0)
+    /// 由后台线程写、主调用线程读；用 NSLock 保证可见性与互斥。
+    private let resultLock = NSLock()
     private var pendingResult: Ptr? = nil
+    /// 串行队列：同一 MCM 实例的 mint 不可并发（共享 App Group 的 Library/Caches 路径）。
+    private let mintQueue = DispatchQueue(label: "com.adslayer.core.mcm.mint")
 
     public init?() {
         guard let cm = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL),
@@ -85,23 +89,39 @@ public final class MCM {
     /// 读取自身签名里的第一个 App Group（用于免手动配置）。
     /// SecTaskCreateFromSelf / SecTaskCopyValueForEntitlement 不在公开 Swift 接口里，
     /// 这两个符号位于 Security.framework，运行时 dlsym 解析。
+    /// 所有 C 指针都按 `UnsafeMutableRawPointer?` 传递，避免 `@convention(c)` 对 CF 类型的限制。
     public static func entitlementsAppGroups() -> [String] {
-        typealias SecTaskRef = CFTypeRef
-        typealias CreateFn = @convention(c) (CFAllocator?) -> SecTaskRef?
-        typealias CopyFn = @convention(c) (SecTaskRef?, CFString, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFTypeRef>?
+        typealias CreateFn = @convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
+        typealias CopyFn = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
+        typealias CFStringCreateFn = @convention(c) (UnsafePointer<CChar>?, Int, UInt32, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
+        typealias CFReleaseFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
 
-        let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY)
-        guard let h = handle,
+        guard let h = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY),
+              let cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY),
               let createPtr = dlsym(h, "SecTaskCreateFromSelf"),
-              let copyPtr = dlsym(h, "SecTaskCopyValueForEntitlement")
+              let copyPtr = dlsym(h, "SecTaskCopyValueForEntitlement"),
+              let cfStrPtr = dlsym(cf, "CFStringCreateWithCString"),
+              let cfRelPtr = dlsym(cf, "CFRelease")
         else { return [] }
 
         let create = unsafeBitCast(createPtr, to: CreateFn.self)
         let copy = unsafeBitCast(copyPtr, to: CopyFn.self)
+        let cfStringCreate = unsafeBitCast(cfStrPtr, to: CFStringCreateFn.self)
+        let cfRelease = unsafeBitCast(cfRelPtr, to: CFReleaseFn.self)
 
         guard let task = create(nil) else { return [] }
-        guard let raw = copy(task, "com.apple.security.application-groups" as CFString, nil) else { return [] }
-        let value = raw.takeRetainedValue()
+        defer { cfRelease(task) }
+
+        // kCFStringEncodingUTF8 = 0x08000100
+        let key: UnsafeMutableRawPointer? = "com.apple.security.application-groups".withCString { cstr in
+            cfStringCreate(cstr, -1, 0x08000100, nil)
+        }
+        guard let key = key else { return [] }
+        defer { cfRelease(key) }
+
+        guard let raw = copy(task, key, nil) else { return [] }
+        // takeRetainedValue 取得所有权并桥接为 Swift [String]（值拷贝）；不 release，由 ARC 管。
+        let value = Unmanaged<AnyObject>.fromOpaque(raw).takeRetainedValue()
         return (value as? [String]) ?? []
     }
 
@@ -135,9 +155,14 @@ public final class MCM {
     ///   - targetPath: 想访问的目标绝对路径（如某 App 的容器目录）
     ///   - altFlags: 传入 nil 按系统版本自动选择
     /// - Returns: ≥0 为扩展句柄（保持有效直到 release）；负值为错误码（对齐上游）：
-    ///   -1 App Group 不可用 / -3 query 创建失败 / -4 建软链失败 /
-    ///   -5 containermanagerd 拒绝查询 / -6 未签发 token / -8 查询超时
+    ///   -255 目标不存在（lstat 失败）/ -1 App Group 不可用 / -2 group id 字符串创建失败 /
+    ///   -3 query 创建失败 / -4 建软链失败 / -5 containermanagerd 拒绝查询 /
+    ///   -6 未签发 token / -7 扩展消费失败 / -8 查询超时
     public func mint(groupId: String, targetPath: String, altFlags: Bool? = nil) -> Int64 {
+        mintQueue.sync { self.mintLocked(groupId: groupId, targetPath: targetPath, altFlags: altFlags) }
+    }
+
+    private func mintLocked(groupId: String, targetPath: String, altFlags: Bool?) -> Int64 {
         // lstat 预检：目标必须存在且可 stat（worse_query 也要先 lstat）
         var st = stat()
         guard lstat(targetPath, &st) == 0 else { return -255 }
@@ -161,33 +186,41 @@ public final class MCM {
         let fm = FileManager.default
         try? fm.removeItem(atPath: cachesPath)
         guard (try? fm.createSymbolicLink(atPath: cachesPath, withDestinationPath: targetPath)) != nil else {
+            // 软链没建成也要把 Caches 还原，避免把 App Group 搞坏（下次调用会失败）。
+            Self.cleanSymlink(groupId)
             return -4
         }
+        // 无论成功、失败还是超时，离开函数前都必须把 Library/Caches 还原成真实目录。
+        defer { Self.cleanSymlink(groupId) }
 
         // 目标 part 是软链时 get_single_result 可能阻塞，放到后台线程并设超时。
+        resultLock.lock()
         pendingResult = nil
+        resultLock.unlock()
+        semaphore.signal(); _ = semaphore.wait(timeout: .now())   // 清掉历史信号
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            pendingResult = getSingleResult(q)
+            let r = getSingleResult(q)
+            resultLock.lock()
+            pendingResult = r
+            resultLock.unlock()
             semaphore.signal()
         }
         let waitRes = semaphore.wait(timeout: .now() + 8)
         if waitRes == .timedOut {
-            Self.cleanSymlink(groupId)
+            // 后台线程可能仍持有 q（无法安全 queryFree），交由进程退出回收；
+            // 这是上游 worse_query 也存在的竞态，靠 8s 足够长的超时规避。
             return -8
         }
-        guard let res = pendingResult else {
-            Self.cleanSymlink(groupId)
-            return -5
-        }
+        resultLock.lock()
+        let res = pendingResult
+        resultLock.unlock()
+        guard let res = res else { return -5 }
 
-        guard let tokenPtr = copySandboxToken(res) else {
-            Self.cleanSymlink(groupId)
-            return -6
-        }
-        defer { xpcRelease(tokenPtr); }   // upstream frees the token after consume
+        guard let tokenPtr = copySandboxToken(res) else { return -6 }
+        defer { xpcRelease(tokenPtr) }   // upstream frees the token after consume
 
         let handle = consume(tokenPtr.assumingMemoryBound(to: CChar.self))
-        Self.cleanSymlink(groupId)
+        guard handle >= 0 else { return -7 }
         token = handle
         return handle
     }
@@ -196,9 +229,11 @@ public final class MCM {
     public var currentToken: Int64 { token }
 
     public func release() {
-        if token >= 0 {
-            releaseExt(token)
-            token = -1
+        mintQueue.sync {
+            if token >= 0 {
+                releaseExt(token)
+                token = -1
+            }
         }
     }
 }

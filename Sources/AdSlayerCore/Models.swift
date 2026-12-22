@@ -53,8 +53,9 @@ public struct ScanReport: Codable {
     public var appsScanned: Int
     public var candidates: [Candidate]
 
-    public init(createdAt: Date = Date(), device: String, osVersion: String,
+    public init(schema: Int = 1, createdAt: Date = Date(), device: String, osVersion: String,
                 escape: String, scanMode: String, appsScanned: Int, candidates: [Candidate]) {
+        self.schema = schema
         self.createdAt = createdAt; self.device = device; self.osVersion = osVersion
         self.escape = escape; self.scanMode = scanMode
         self.appsScanned = appsScanned; self.candidates = candidates
@@ -72,4 +73,11 @@ public struct LockRecord: Codable, Identifiable {
     /// Whether contents were deleted before setting read-only.
     public var cleared: Bool
     public var timestamp: Date = Date()
+
+    public init(id: UUID = UUID(), path: String, originalMode: UInt16, originalOwner: String,
+                existedBefore: Bool, fileCount: Int, cleared: Bool, timestamp: Date = Date()) {
+        self.id = id; self.path = path; self.originalMode = originalMode
+        self.originalOwner = originalOwner; self.existedBefore = existedBefore
+        self.fileCount = fileCount; self.cleared = cleared; self.timestamp = timestamp
+    }
 }

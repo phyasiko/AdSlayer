@@ -20,10 +20,19 @@ public enum Exporter {
         String(data: try export(report), encoding: .utf8) ?? ""
     }
 
+    /// Accepts either the full ScanReport object or a bare JSON array of
+    /// Candidate objects (the two shapes Prompt instructs the AI to return).
     public static func importReport(_ data: Data) throws -> ScanReport {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
-        return try dec.decode(ScanReport.self, from: data)
+        if let report = try? dec.decode(ScanReport.self, from: data) {
+            return report
+        }
+        // Fallback: bare candidate array -> wrap into a minimal report.
+        let candidates = try dec.decode([Candidate].self, from: data)
+        let device = UserDefaults.standard.string(forKey: "adslayer.import.device") ?? "imported"
+        return ScanReport(device: device, osVersion: "", escape: "worse_query",
+                          scanMode: "imported", appsScanned: 0, candidates: candidates)
     }
 
     /// A human-readable variant for pasting into a chat with an AI, plus the

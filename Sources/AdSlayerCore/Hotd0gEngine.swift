@@ -51,9 +51,8 @@ public final class Hotd0gEngine {
     public func tryResolve(targetPath: String) -> Bool {
         // Extension point: implement VoiceShortcuts XPC + PhotosFileProvider
         // bookmark forging here (see upstream lostfnm/hotd0g PoC).
-        // Until then, simply probe whether the path is already sandbox-readable,
-        // which is always false without an escape — so this returns false and the
-        // app falls back to MCM/worse_query.
+        // Until then, report "unavailable" and return false so callers fall back
+        // to MCM/worse_query. Must NOT pretend success.
         _ = targetPath
         availability = .unsupported
         return false
