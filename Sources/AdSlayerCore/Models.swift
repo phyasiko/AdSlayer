@@ -7,10 +7,10 @@
 
 import Foundation
 
-public enum EntryKind: String, Codable { case directory, file }
+public enum EntryKind: String, Codable, Sendable { case directory, file }
 
 /// One candidate an AI / human may decide to lock.
-public struct Candidate: Codable, Identifiable, Hashable {
+public struct Candidate: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     /// Absolute path on device, e.g. /var/mobile/Containers/Data/Application/<UUID>/Library/Caches/KSAdSDK
     public var path: String
@@ -43,7 +43,7 @@ public struct Candidate: Codable, Identifiable, Hashable {
 }
 
 /// The full export blob — this is what the user sends to an AI.
-public struct ScanReport: Codable {
+public struct ScanReport: Codable, Sendable {
     public var schema: Int = 1
     public var createdAt: Date
     public var device: String
@@ -63,7 +63,7 @@ public struct ScanReport: Codable {
 }
 
 /// What gets recorded before a lock so it can be rolled back.
-public struct LockRecord: Codable, Identifiable {
+public struct LockRecord: Codable, Identifiable, Sendable {
     public var id: UUID = UUID()
     public var path: String
     public var originalMode: UInt16

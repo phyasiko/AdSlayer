@@ -6,6 +6,7 @@ import ObjectiveC
 import AdSlayerCore
 
 @main
+@MainActor
 struct AdSlayerApp: App {
     @StateObject private var model = AppModel()
     var body: some Scene {
@@ -13,9 +14,11 @@ struct AdSlayerApp: App {
     }
 }
 
-/// UI state 只在主线程读写；后台扫描线程只读不可变数据并经 `DispatchQueue.main`
-/// 回写，跨线程共享的 `cancelled` 用 NSLock 保护（GCD + Swift 5 项目惯例，避免
-/// Swift 6 严格并发检查在不同 Xcode 版本下行为不一致）。
+/// UI state 只在主线程读写；`@MainActor` 把这一约定交给编译器强制，
+/// 后台扫描线程只读不可变数据并经 `DispatchQueue.main` 回写，跨线程共享的
+/// `cancelled` 用 NSLock 保护（GCD + Swift 5 项目惯例，避免 Swift 6 严格并发
+/// 检查在不同 Xcode 版本下行为不一致）。
+@MainActor
 final class AppModel: ObservableObject {
     @Published var report: ScanReport?
     @Published var scanning = false
@@ -31,9 +34,12 @@ final class AppModel: ObservableObject {
     let mcm: MCM?
     let locker = Locker()
 
-    private let cancelLock = NSLock()
-    private var cancelled = false
-    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    // These three are touched from nonisolated helper methods (and the
+    // background scan thread); they are protected by cancelLock / main-thread
+    // discipline as before, so opt out of actor isolation explicitly.
+    nonisolated(unsafe) private let cancelLock = NSLock()
+    nonisolated(unsafe) private var cancelled = false
+    nonisolated(unsafe) private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     /// App Group from the signed entitlements. Override via UserDefaults if needed.
     /// Cached: 每次访问都调 SecTask 既慢又可能被 SwiftUI body 反复求值。
@@ -90,13 +96,13 @@ final class AppModel: ObservableObject {
         cancelLock.unlock()
     }
 
-    private func isCancelled() -> Bool {
+    nonisolated private func isCancelled() -> Bool {
         cancelLock.lock()
         defer { cancelLock.unlock() }
         return cancelled
     }
 
-    private func setCancelled(_ value: Bool) {
+    nonisolated private func setCancelled(_ value: Bool) {
         cancelLock.lock()
         cancelled = value
         cancelLock.unlock()
@@ -256,54 +262,69 @@ final class AppModel: ObservableObject {
 
     // MARK: - main-thread hops
 
-    private func postLog(_ line: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.logs.append(line)
+    nonisolated private func postLog(_ line: String) {
+        DispatchQueue.main.async { @MainActor [weak self] in
+            self?.applyLog(line)
         }
     }
 
-    private func postProgress(_ done: Int, _ total: Int, _ current: String) {
-        DispatchQueue.main.async { [weak self] in
+    nonisolated private func postProgress(_ done: Int, _ total: Int, _ current: String) {
+        DispatchQueue.main.async { @MainActor [weak self] in
             self?.progress = (done, total, current)
         }
     }
 
-    private func finishCancelled(partial: ScanReport) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            if !partial.candidates.isEmpty {
-                self.report = partial
-            }
-            self.scanning = false
-            self.endBackgroundWork()
-            let kept = partial.candidates.count
-            self.status = kept > 0 ? "cancelled: kept \(kept) candidates" : "cancelled"
-            self.logs.append("cancelled by user")
+    /// MainActor-isolated: only runs via DispatchQueue.main.async.
+    private func applyLog(_ line: String) {
+        logs.append(line)
+    }
+
+    nonisolated private func finishCancelled(partial: ScanReport) {
+        DispatchQueue.main.async { @MainActor [weak self] in
+            self?.applyCancelled(partial)
         }
     }
 
-    private func finishScan(_ report: ScanReport, escaped: Int, total: Int, errSummary: String) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.report = report
-            self.scanning = false
-            self.endBackgroundWork()
-            self.status = "done: \(report.candidates.count) candidates"
-            self.logs.append("escaped containers: \(escaped)/\(total)")
-            if !errSummary.isEmpty { self.logs.append("mint failures: \(errSummary)") }
-            self.logs.append("done: \(report.candidates.count) candidates")
+    nonisolated private func finishScan(_ report: ScanReport, escaped: Int, total: Int, errSummary: String) {
+        DispatchQueue.main.async { @MainActor [weak self] in
+            self?.applyFinished(report, escaped: escaped, total: total, errSummary: errSummary)
         }
     }
 
-    private func fail(_ msg: String) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.errorText = msg
-            self.scanning = false
-            self.endBackgroundWork()
-            self.status = "error"
-            self.logs.append("ERROR: \(msg)")
+    nonisolated private func fail(_ msg: String) {
+        DispatchQueue.main.async { @MainActor [weak self] in
+            self?.applyFailure(msg)
         }
+    }
+
+    // MainActor-isolated bodies; only invoked from DispatchQueue.main.async above.
+    private func applyCancelled(_ partial: ScanReport) {
+        if !partial.candidates.isEmpty {
+            report = partial
+        }
+        scanning = false
+        endBackgroundWork()
+        let kept = partial.candidates.count
+        status = kept > 0 ? "cancelled: kept \(kept) candidates" : "cancelled"
+        logs.append("cancelled by user")
+    }
+
+    private func applyFinished(_ report: ScanReport, escaped: Int, total: Int, errSummary: String) {
+        self.report = report
+        scanning = false
+        endBackgroundWork()
+        status = "done: \(report.candidates.count) candidates"
+        logs.append("escaped containers: \(escaped)/\(total)")
+        if !errSummary.isEmpty { logs.append("mint failures: \(errSummary)") }
+        logs.append("done: \(report.candidates.count) candidates")
+    }
+
+    private func applyFailure(_ msg: String) {
+        errorText = msg
+        scanning = false
+        endBackgroundWork()
+        status = "error"
+        logs.append("ERROR: \(msg)")
     }
 
     // MARK: - Import (AI-updated report)
@@ -339,7 +360,7 @@ final class AppModel: ObservableObject {
                                           userInfo: [NSLocalizedDescriptionKey: msg]))
             }
 
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.importing = false
                 switch result {
@@ -410,10 +431,11 @@ final class AppModel: ObservableObject {
         }
         locking = true
         // 清空目录 + chmod 可能涉及几十个目录，放到后台线程避免卡 UI。
+        let locker = self.locker
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            let res = self.locker.apply(report: pending)
-            DispatchQueue.main.async {
+            let res = locker.apply(report: pending)
+            DispatchQueue.main.async { @MainActor [weak self] in
+                guard let self = self else { return }
                 self.lockRecords += res.applied
                 self.saveLockRecords()
                 self.locking = false
@@ -430,9 +452,10 @@ final class AppModel: ObservableObject {
         let records = lockRecords
         guard !records.isEmpty, !locking, !scanning else { return }
         locking = true
+        let locker = self.locker
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.locker.rollback(records)
-            DispatchQueue.main.async {
+            locker.rollback(records)
+            DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.lockRecords.removeAll()
                 self.saveLockRecords()
@@ -447,10 +470,11 @@ final class AppModel: ObservableObject {
         guard !locking, !scanning else { return }
         locking = true
         let target = record
+        let locker = self.locker
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            self.locker.rollback(target)
-            DispatchQueue.main.async {
+            locker.rollback(target)
+            DispatchQueue.main.async { @MainActor [weak self] in
+                guard let self = self else { return }
                 self.lockRecords.removeAll { $0.id == target.id }
                 self.saveLockRecords()
                 self.locking = false
@@ -461,13 +485,13 @@ final class AppModel: ObservableObject {
 
     // MARK: - Lock record persistence (rollback survives app relaunch)
 
-    private static var lockRecordsURL: URL {
+    nonisolated private static var lockRecordsURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base.appendingPathComponent("lock-records.json")
     }
 
-    private static func loadLockRecords() -> [LockRecord] {
+    nonisolated private static func loadLockRecords() -> [LockRecord] {
         guard let data = try? Data(contentsOf: lockRecordsURL) else { return [] }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601

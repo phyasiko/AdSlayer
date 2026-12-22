@@ -305,6 +305,7 @@ pbx = f'''// !$*UTF8*$!
 \t\t\t\tDEVELOPMENT_TEAM = "";
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 16.0;
 \t\t\t\tONLY_ACTIVE_ARCH = YES;
+\t\t\t\tSWIFT_STRICT_CONCURRENCY = complete;
 \t\t\t\tSDKROOT = iphoneos;
 \t\t\t\tSWIFT_VERSION = 5.0;
 \t\t\t\tTARGETED_DEVICE_FAMILY = "1,2";
@@ -320,6 +321,7 @@ pbx = f'''// !$*UTF8*$!
 \t\t\t\tDEVELOPMENT_TEAM = "";
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 16.0;
 \t\t\t\tSDKROOT = iphoneos;
+\t\t\t\tSWIFT_STRICT_CONCURRENCY = complete;
 \t\t\t\tSWIFT_VERSION = 5.0;
 \t\t\t\tTARGETED_DEVICE_FAMILY = "1,2";
 \t\t\t}};

@@ -25,7 +25,7 @@ import Foundation
 import Darwin
 import Security
 
-public final class MCM {
+public final class MCM: @unchecked Sendable {
     public static let classAppContainer: UInt64 = 7
     public static let partCaches: UInt64 = 3
     /// iOS 26.x App Group access flags (alt_flags = true in upstream).
@@ -54,11 +54,14 @@ public final class MCM {
     private var activeHandles: Set<Int64> = []
     /// 每次 mint 一次性创建的等待对象：后台线程写入结果并 signal。
     /// 超时后该对象不再被等待方引用（由后台线程持有到它结束），不会污染下一次 mint。
-    private final class QueryCall {
+    private final class QueryCall: @unchecked Sendable {
         let sem = DispatchSemaphore(value: 0)
         let lock = NSLock()
+        let q: Ptr
         var result: Ptr? = nil
         var orphaned = false
+
+        init(_ q: Ptr) { self.q = q }
     }
     /// 串行队列：同一 MCM 实例的 mint 不可并发（共享 App Group 的 Library/Caches 路径）。
     private let mintQueue = DispatchQueue(label: "com.adslayer.core.mcm.mint")
@@ -207,14 +210,14 @@ public final class MCM {
         // 目标 part 是软链时 get_single_result 可能阻塞，放到后台线程并设超时。
         // 每次 mint 使用独立的 QueryCall，迟到的结果不会污染下一次调用。
         // 后台线程在 get_single_result 返回后才释放 q（超时时由它负责，避免 UAF）。
-        let call = QueryCall()
+        let call = QueryCall(q)
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            let r = getSingleResult(q)
+            let r = getSingleResult(call.q)
             call.lock.lock()
             call.result = r
             let mine = call.orphaned
             call.lock.unlock()
-            if mine { queryFree(q) }
+            if mine { queryFree(call.q) }
             call.sem.signal()
         }
         if call.sem.wait(timeout: .now() + 8) == .timedOut {

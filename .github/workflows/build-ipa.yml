@@ -20,8 +20,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-      - name: Select Xcode
+      - name: Select Xcode and resolve SDK
         run: |
           set -euo pipefail
           echo "Installed Xcode:"
@@ -35,12 +37,16 @@ jobs:
             echo "No Xcode 26 found, keeping runner default"
           fi
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iPhoneOS SDK: $SDK_VER"
+          # 把 SDK 版本记进 job 环境，后面两步校验时对照
+          echo "IPHONEOS_SDK_VERSION=$SDK_VER" >> "$GITHUB_ENV"
           swift --version
 
       - name: Build
         run: |
-          set -o pipefail
+          set -euo pipefail
+          echo "Building with iPhoneOS SDK $IPHONEOS_SDK_VERSION"
           xcodebuild -project AdSlayer.xcodeproj \
             -scheme AdSlayer \
             -configuration Release \
@@ -59,6 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           APP="build/Build/Products/Release-iphoneos/AdSlayer.app"
+          echo "Verifying $APP (SDK $IPHONEOS_SDK_VERSION)"
           test -d "$APP"
           test -f "$APP/AdSlayer"
           test -x "$APP/AdSlayer"
@@ -86,6 +93,8 @@ jobs:
           shasum -a 256 AdSlayer-unsigned.ipa
           plutil -lint Payload/AdSlayer.app/Info.plist
           du -sh Payload/AdSlayer.app
+          echo "=== zip 顶层结构 ==="
+          unzip -l AdSlayer-unsigned.ipa | tail -n 15
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4

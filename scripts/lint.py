@@ -89,5 +89,40 @@ if os.path.exists(pbx):
         print("WARN: sources not in project.pbxproj (re-run scripts/gen_project.py):", missing)
     else:
         print("project file list OK (%d swift files)" % len(disk))
-sys.exit(1 if (bad or pat_fail) else 0)
 
+
+# ---- Swift concurrency / API hygiene checks (added after strict review) ----
+# These are cheap static guards for rules the Swift 6 compiler enforces
+# (or warns about) that Linux swiftc cannot typecheck without UIKit/SwiftUI.
+hygiene_fail = []
+for p in all_swift:
+    s = open(p, encoding='utf-8').read()
+    name = os.path.basename(p)
+    # 1) @MainActor view-model: AppModel is a UI-bound ObservableObject.
+    if 'class AppModel: ObservableObject' in s and '@MainActor' not in s:
+        hygiene_fail.append("%s: AppModel (ObservableObject, drives UI) missing @MainActor" % name)
+    # 2) @State / @StateObject in a View must be private (SwiftLint private_swiftui_state)
+    for i, line in enumerate(s.splitlines(), 1):
+        m = re.search(r'^\s*@State(?:Object)?\s+(?:private\s+)?var\s', line)
+        if m and 'private' not in line:
+            hygiene_fail.append("%s:%d @State property should be private" % (name, i))
+    # 3) Force unwrap / force cast / force try in production code
+    for i, line in enumerate(s.splitlines(), 1):
+        if re.search(r'\btry!\b', line):
+            hygiene_fail.append("%s:%d uses try! (use do/catch or try?)" % (name, i))
+        if re.search(r'\bas!\s', line):
+            hygiene_fail.append("%s:%d uses as! (use as?)" % (name, i))
+    # 4) Accessing .count on collection inside a hot loop is fine; but `.count == 0`
+    #    should be `.isEmpty` (SwiftLint empty_count, opt-in but clear win)
+    for i, line in enumerate(s.splitlines(), 1):
+        if re.search(r'\.count\s*==\s*0\b', line):
+            hygiene_fail.append("%s:%d use .isEmpty instead of .count == 0" % (name, i))
+if hygiene_fail:
+    print("HYGIENE FAIL:")
+    for x in hygiene_fail: print("  " + x)
+else:
+    print("concurrency/API hygiene OK")
+if hygiene_fail:
+    sys.exit(1)
+
+sys.exit(1 if (bad or pat_fail) else 0)

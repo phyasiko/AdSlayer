@@ -219,19 +219,24 @@ public enum Locate {
     public static func bundleId(forContainer root: String) -> String? { bundleIdLookup(root) }
     public static func appName(forContainer root: String) -> String? { appNameLookup(root) }
 
+    /// Load the container metadata plist without the deprecated NSDictionary(contentsOfFile:).
+    private static func readMetadataPlist(_ container: String) -> [String: Any]? {
+        let path = (container as NSString).appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+        return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+    }
+
     /// Read the bundle identifier from a data container's metadata plist:
     ///   <container>/.com.apple.mobile_container_manager.metadata.plist
     ///   -> MCMMetadataIdentifier (e.g. "com.example.app")
     public static func metadataIdentifier(container: String) -> String? {
-        let path = (container as NSString).appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
-        guard let dict = NSDictionary(contentsOfFile: path) else { return nil }
+        guard let dict = readMetadataPlist(container) else { return nil }
         return dict["MCMMetadataIdentifier"] as? String
     }
 
     /// Display name when the container metadata carries an embedded Info.plist.
     public static func displayName(container: String) -> String? {
-        let path = (container as NSString).appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
-        guard let dict = NSDictionary(contentsOfFile: path) else { return nil }
+        guard let dict = readMetadataPlist(container) else { return nil }
         guard let data = dict["MCMMetadataInfoPlist"] as? Data,
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
               let info = plist as? [String: Any] else { return nil }
