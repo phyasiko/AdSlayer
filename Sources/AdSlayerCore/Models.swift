@@ -48,7 +48,7 @@ public struct ScanReport: Codable {
     public var createdAt: Date
     public var device: String
     public var osVersion: String
-    public var escape: String          // "worse_query" | "hotd0g" | "none"
+    public var escape: String          // "worse_query" | "none"
     public var scanMode: String        // "fast" | "deep"
     public var appsScanned: Int
     public var candidates: [Candidate]

@@ -30,14 +30,39 @@ public struct LockError: Error, CustomStringConvertible {
 public final class Locker {
     public init() {}
 
+    /// Only app data containers under /var/mobile/Containers/Data/Application/<UUID>/ may be
+    /// touched, only inside Library/Caches or tmp, and never the container root itself.
+    /// Also rejects any "." / ".." component anywhere in the path.
+    public static func isSafeToLock(_ path: String) -> Bool {
+        var p = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.hasPrefix("/private/var/") { p.removeFirst("/private".count) }
+        while p.contains("//") { p = p.replacingOccurrences(of: "//", with: "/") }
+        if p.count > 1 && p.hasSuffix("/") { p.removeLast() }
+        if !p.hasPrefix("/var/mobile/Containers/Data/Application/") { return false }
+        let comps = p.split(separator: "/").map(String.init)
+        if comps.contains("..") || comps.contains(".") { return false }
+        guard comps.count >= 8 else { return false }
+        let uuid = comps[5]
+        if uuid.isEmpty || uuid.contains("..") { return false }
+        let rel = comps.dropFirst(6).map { $0.lowercased() }
+        guard let first = rel.first else { return false }
+        if first == "library" {
+            return rel.count >= 3 && rel[1] == "caches" && !rel[2].isEmpty
+        }
+        if first == "tmp" || first == "t" { return rel.count >= 2 }
+        return false
+    }
+
     /// Lock one candidate directory. Returns a LockRecord if applied.
     /// Returns nil when the path is missing, already read-only (nothing to do),
     /// or chmod fails.
     @discardableResult
     public func lock(_ candidate: Candidate, clearContents: Bool = true) -> LockRecord? {
         let path = candidate.path
+        guard Self.isSafeToLock(path) else { return nil }
         var st = stat()
         guard lstat(path, &st) == 0 else { return nil }
+        if (st.st_mode & S_IFMT) == S_IFLNK { return nil }
         // Already locked / read-only: skipping prevents overwriting the saved
         // original mode with 0555 (which would make rollback a no-op).
         if (st.st_mode & 0o222) == 0 { return nil }
@@ -53,12 +78,22 @@ public final class Locker {
         )
 
         if isDir {
-            // 1. optionally clear ad assets (record honestly whether all were removed)
+            // Step 0 (non-destructive): drop the read-only marker and chmod the dir
+            // to 0555. If that chmod fails, nothing has been deleted yet -> return nil.
+            let marker = (path as NSString).appendingPathComponent(".adslayer-lock")
+            FileManager.default.createFile(atPath: marker,
+                                           contents: Data("locked by AdSlayer\n".utf8))
+            chmod(marker, 0o444)
+            guard chmod(path, 0o555) == 0 else { return nil }
+
+            // Step 1: clear contents if requested. unlink needs the parent dir writable,
+            // so temporarily open it, delete the children, then re-lock.
             var cleared = false
             if clearContents {
+                _ = chmod(path, 0o755)
                 if let kids = try? FileManager.default.contentsOfDirectory(atPath: path) {
                     var removedAll = true
-                    for n in kids {
+                    for n in kids where n != ".adslayer-lock" {
                         let child = (path as NSString).appendingPathComponent(n)
                         do {
                             try FileManager.default.removeItem(atPath: child)
@@ -69,14 +104,13 @@ public final class Locker {
                     cleared = removedAll
                 }
             }
-            // 2. drop the marker BEFORE chmod 0555 (chmod makes the dir read-only,
-            //    so a createFile afterwards would fail with EACCES).
-            let marker = (path as NSString).appendingPathComponent(".adslayer-lock")
-            FileManager.default.createFile(atPath: marker,
-                                           contents: Data("locked by AdSlayer\n".utf8))
-            chmod(marker, 0o444)
-            // 3. chmod dir 0555 -> SDK cannot write/create/unlink ad assets
-            guard chmod(path, 0o555) == 0 else { return nil }
+            // Step 2: re-apply 0555 and verify with lstat; restore original mode on failure.
+            _ = chmod(path, 0o555)
+            var check = stat()
+            if lstat(path, &check) != 0 || (check.st_mode & 0o777) != 0o555 {
+                _ = chmod(path, mode_t(record.originalMode))
+                return nil
+            }
             var r = record; r.cleared = cleared
             return r
         } else {
@@ -107,6 +141,7 @@ public final class Locker {
     /// Restore a set of previously locked entries using the saved LockRecords.
     public func rollback(_ records: [LockRecord]) {
         for r in records {
+            guard Self.isSafeToLock(r.path) else { continue }
             // Restore original permissions first, then remove our marker file.
             // Contents that were cleared can't be undeleted here.
             chmod(r.path, mode_t(r.originalMode))

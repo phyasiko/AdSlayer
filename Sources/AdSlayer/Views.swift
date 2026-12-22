@@ -47,6 +47,14 @@ struct ScanView: View {
                     Text("worse_query：App Group + MCM class-7 查询 → 沙盒扩展。仅能拦截本地缓存类广告。")
                 }
 
+                if model.appGroup.contains("REPLACE_ME") {
+                    Section {
+                        Label("当前 App Group 是占位值，签名前必须替换为真实 App Group（否则 mint 返回 -1，逃逸失效）。", systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                }
+
                 Section {
                     Toggle("深度扫描", isOn: $deep)
                         .disabled(model.scanning)

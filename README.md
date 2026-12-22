@@ -1,6 +1,6 @@
 # AdSlayer
 
-基于 iOS 26.x 沙盒逃逸原语（`worse_query` 为主、`hotd0g` 为后备）的「扫描 → 导出清单 → AI 判断 → 导回锁定」广告缓存处理工具。
+基于 iOS 26.x 沙盒逃逸原语（`worse_query`）的「扫描 → 导出清单 → AI 判断 → 导回锁定」广告缓存处理工具。
 
 > 这是**文件级**能力，不是进程注入或越狱。它能锁死广告落盘缓存（开屏/视频广告的本地素材），
 > 无法拦截纯联网实时下发、直接内存渲染的广告。
@@ -11,7 +11,6 @@
 Sources/
   AdSlayerCore/          # 纯逻辑，无 UI
     QueryEngine.swift    # worse_query：class-7 MCM 查询 + sandbox token
-    Hotd0gEngine.swift   # hotd0g 后备（接口占位，需按上游 PoC 接 XPC 桥）
     Models.swift         # Candidate / ScanReport / LockRecord
     Scanner.swift        # 有界深度枚举容器、关键词打分、进度回调
     Locker.swift         # 清空 + chmod 0555 + 只读占位；记录/回滚
@@ -71,6 +70,13 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 - 取消扫描会保留已完成容器的候选并回到界面，不会卡在「扫描中」。
 - 扫描、导入、锁定期间通过 `beginBackgroundTask` 申请短暂后台时间；仍建议保持前台。
 
+## 路径安全（可锁范围）
+
+- 只能锁 `/var/mobile/Containers/Data/Application/<UUID>/Library/Caches/...` 或 `.../tmp/...`
+  下的目录（`Locker.isSafeToLock`）；容器根目录、`Documents`、`Library/Preferences`、系统目录、
+  含 `..` 的路径都会在锁定和导入时被拒绝，避免被 AI/JSON 误写路径后清空真实数据。
+- 锁定顺序：先写只读占位 + `chmod 0555` 验证成功后才清空内容，最后再次校验 0555；任一步失败恢复原权限。
+
 ## 关键限制（务必读）
 
 - **只能锁目录级**：`chmod 0555` 让广告 SDK 写不进素材 → 开屏广告不弹。
@@ -78,9 +84,6 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 - **纯联网广告拦不了**：权限层管不到网络；需要的话配 DNS 层过滤（如 AdGuard DNS）。
 - **部分 App 会换目录/闪退**：SDK 写盘失败可能换目录或产生异常，需回滚或再锁新目录。
 - **签名必须保留 App Group**：普通免费重签会丢 entitlement，逃逸直接失效。
-- **hotd0g 的后备实现是占位**：上游 PoC（`lostfnm/hotd0g`）需把
-  `com.apple.siri.VoiceShortcuts.xpc` 的书签解析接进 `Hotd0gEngine.tryResolve`；
-  当前主路径用 worse_query。
 - `MCM.mint()` 本身是串行的（同一 App Group 的 `Library/Caches` 路径被复用），单次查询超时 8 秒；
   并发只发生在「已取得扩展后的扫描阶段」，每个容器各自持有句柄（`release(handle:)`）。
 

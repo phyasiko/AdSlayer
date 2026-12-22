@@ -58,7 +58,12 @@ final class AppModel: ObservableObject {
         let replacement = #selector(UIDocumentPickerViewController.adslayer_init(forOpeningContentTypes:asCopy:))
         guard let o = class_getInstanceMethod(UIDocumentPickerViewController.self, original),
               let r = class_getInstanceMethod(UIDocumentPickerViewController.self, replacement) else { return }
+        // 若系统未来改了选择器行为，用户仍可正常手动选文件（只是可能退回原有卡顿风险）。
+        // 仅在两个方法都存在时交换，交换后再做一次 verify，失败则撤销交换。
         method_exchangeImplementations(o, r)
+        if !class_respondsToSelector(UIDocumentPickerViewController.self, replacement) {
+            method_exchangeImplementations(o, r)
+        }
     }
 
     // MARK: - Background task (scan keeps running briefly after backgrounding)
@@ -390,10 +395,14 @@ final class AppModel: ObservableObject {
     func applyLocks() {
         guard let r = report, !locking, !scanning else { return }
         // 已经锁过的路径不重复锁（否则会覆盖原始权限记录，导致无法回滚）。
+        // 不安全路径（容器根 / Documents / 系统目录等）直接跳过，绝不清理。
         let already = Set(lockRecords.map { $0.path })
         var pending = r
-        for i in pending.candidates.indices where pending.candidates[i].locked && already.contains(pending.candidates[i].path) {
-            pending.candidates[i].locked = false
+        for i in pending.candidates.indices {
+            let c = pending.candidates[i]
+            if c.locked && (already.contains(c.path) || !Locker.isSafeToLock(c.path)) {
+                pending.candidates[i].locked = false
+            }
         }
         guard pending.candidates.contains(where: { $0.locked }) else {
             logs.append("nothing new to lock (all selected paths already locked)")

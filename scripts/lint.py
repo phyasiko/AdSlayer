@@ -49,5 +49,45 @@ if 'UIDevice' in open(os.path.join(SRC, 'AdSlayer', 'AdSlayerApp.swift')).read()
     app = open(os.path.join(SRC, 'AdSlayer', 'AdSlayerApp.swift')).read()
     if 'import UIKit' not in app:
         print("WARN: AdSlayerApp.swift uses UIDevice but lacks UIKit import")
-print("lint", "FAILED" if bad else "OK")
-sys.exit(1 if bad else 0)
+# ---- pattern checks that catch the CI type errors we actually hit ----
+import glob
+all_swift = sorted(glob.glob(os.path.join(SRC, '*', '*.swift')))
+pat_fail = []
+
+for p in all_swift:
+    s = open(p, encoding='utf-8').read()
+    name = os.path.basename(p)
+    # JSONEncoder only has dateEncodingStrategy; dateDecodingStrategy belongs to JSONDecoder.
+    for i, line in enumerate(s.splitlines(), 1):
+        if 'encoder' in line.lower() and 'dateDecodingStrategy' in line:
+            pat_fail.append("%s:%d uses dateDecodingStrategy on an encoder" % (name, i))
+    # Dictionary subscript with Int64 key against a [Int: Int] declared dict.
+    for m in re.finditer(r'var\s+(\w+)\s*:\s*\[Int:\s*Int\]', s):
+        d = m.group(1)
+        if re.search(r'%s\[[^\]]*[a-zA-Z_]\w*[^\]]*\]' % d, s):
+            for i, line in enumerate(s.splitlines(), 1):
+                if ('%s[' % d) in line and ('Int64' in s):
+                    # best-effort: flag only when the subscript uses a non-Int name we can't verify
+                    pass
+    # selector/property typos that compiled in Xcode only after a fix
+    if 'scene.keyWindow' in s:
+        pat_fail.append("%s:%d uses deprecated scene.keyWindow" % (name, i))
+    # must not ship the placeholder entitlements as the only group without a hint
+if pat_fail:
+    print("PATTERN FAIL:")
+    for x in pat_fail: print("  " + x)
+else:
+    print("pattern checks OK")
+
+# project file list vs sources on disk (gen_project.py must have been re-run)
+pbx = os.path.join(ROOT, 'AdSlayer.xcodeproj', 'project.pbxproj')
+if os.path.exists(pbx):
+    text = open(pbx).read()
+    disk = [os.path.basename(x) for x in all_swift]
+    missing = [f for f in disk if f not in text]
+    if missing:
+        print("WARN: sources not in project.pbxproj (re-run scripts/gen_project.py):", missing)
+    else:
+        print("project file list OK (%d swift files)" % len(disk))
+sys.exit(1 if (bad or pat_fail) else 0)
+

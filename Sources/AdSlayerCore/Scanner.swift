@@ -38,8 +38,10 @@ public struct ScanOptions {
 public final class Scanner {
 
     /// Keyword heuristics. Name match alone already flags many third-party ad SDK caches.
+    /// 强特征：足够独特、按「分词/边界」匹配不会误伤普通目录。
+    /// 注意不要放 "tad" 这种短串——它会被 "metadata" 命中。
     static let strongKeywords: [String] = [
-        "ksadsdk", "ksad", "gdt", "gdtad", "tadcache", "tad", "pangle", "csj", "bytedance",
+        "ksadsdk", "ksad", "gdt", "gdtad", "tadcache", "pangle", "csj", "bytedance",
         "splashad", "splash", "bootimage", "launchad", "adcache", "adsdk", "ad_sdk",
         "admob", "unityads", "vungle", "applovin", "inmobi", "mopub", "adcolony",
         "kwad", "tencentad", "tencent_ad", "mediav", "sigmob", "mintegral", "chartboost",
@@ -155,15 +157,52 @@ public final class Scanner {
         return (fc, bytes, samples)
     }
 
+    /// 把目录名按常见分隔符（- _ . 空格 大小写切换）切成小写 token。
+    /// 例：KSAdSDK -> ["ks","ad","sdk","ksadsdk"], Metadata -> ["metadata"]。
+    static func tokens(of name: String) -> Set<String> {
+        var out: Set<String> = []
+        out.insert(name.lowercased())
+        // 驼峰切分：每个大写字母开新词；连续大写（如 SDK）整体算一个词。
+        var words: [String] = []
+        var cur = ""
+        let chars = Array(name)
+        for (i, ch) in chars.enumerated() {
+            if ch.isUppercase {
+                let prevLower = i > 0 && chars[i - 1].isLowercase
+                let nextLower = i + 1 < chars.count && chars[i + 1].isLowercase
+                if !cur.isEmpty && (prevLower || nextLower) {
+                    words.append(cur); cur = String(ch)
+                } else {
+                    cur.append(ch)
+                }
+            } else if !ch.isLetter && !ch.isNumber {
+                if !cur.isEmpty { words.append(cur); cur = "" }
+            } else {
+                cur.append(ch)
+            }
+        }
+        if !cur.isEmpty { words.append(cur) }
+        for w in words {
+            let lw = w.lowercased()
+            out.insert(lw)
+            out.insert(String(lw.prefix(3)))
+        }
+        return out
+    }
+
     private func scoreDirectory(name: String, path: String) -> (Int, [String]) {
-        let lname = name.lowercased()
         let rel = path.lowercased()
+        let toks = Self.tokens(of: name)
         var score = 0
         var reasons: [String] = []
-        if let k = Self.strongKeywords.first(where: { lname.contains($0) }) {
+        // 强特征要求「整个 token 包含该关键词」或「关键词正好是 token」，
+        // 避免 "tad" 命中 "Metadata" 这类子串误报。
+        if let k = Self.strongKeywords.first(where: { k in
+            toks.contains { $0 == k || $0.hasPrefix(k) || $0.hasSuffix(k) }
+        }) {
             score += 70; reasons.append("name contains strong ad keyword '\(k)'")
         }
-        if let k = Self.weakKeywords.first(where: { lname == $0 || lname.hasPrefix($0 + "_") || lname.contains("_" + $0) }) {
+        if let k = Self.weakKeywords.first(where: { toks.contains($0) }) {
             score += 35; reasons.append("name matches weak ad keyword '\(k)'")
         }
         // Typical ad caches live under these parents.

@@ -16,6 +16,8 @@
 //   * accepts a plain JSON array of path strings
 //   * passes through "/private/var/..." and "/var/..." interchangeably
 //   * unwraps `{"candidates": ...}` without requiring `locked` on every item
+//   * REJECTS (does not lock) any path that is not a safe ad-cache location
+//     (see Locker.isSafeToLock): container root, Documents, Library/Preferences, etc.
 //
 
 import Foundation
@@ -199,6 +201,9 @@ public enum Exporter {
                 if let v = e.candidate.sampleNames, !v.isEmpty { report.candidates[idx].sampleNames = v }
                 if let v = e.candidate.reasons, !v.isEmpty { report.candidates[idx].reasons = v }
             } else {
+                // 新路径（不在当前扫描结果里）：只接受 Library/Caches 或 tmp 下的广告目录，
+                // 防止导入的 JSON 写入 Documents/容器根等位置后被锁死清空。
+                guard Locker.isSafeToLock(p) else { continue }
                 let meta = containerRoot(of: p).flatMap { containerMeta[$0] }
                 let c = Candidate(
                     path: p,
@@ -235,7 +240,9 @@ public enum Exporter {
         2. 格式：{"locked": ["/完整/路径/1", "/完整/路径/2"]}
         3. 路径必须从输入中逐字原样复制，不要改写、不要拼接、不要省略。
         4. 不确定的不要锁；锁死会清空目录内容并把目录设为只读（0555）。
-        5. 没有合适的候选时返回 {"locked": []}。
+        5. 只能选择路径形如 /var/mobile/Containers/Data/Application/<UUID>/Library/Caches/... 或 .../tmp/... 的候选；
+           App 容器根目录、Documents、Library/Preferences 等一律不能锁（会被程序拒绝）。
+        6. 没有合适的候选时返回 {"locked": []}。
 
         扫描数据：
         \(json)
