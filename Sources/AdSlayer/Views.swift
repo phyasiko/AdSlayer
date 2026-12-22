@@ -92,7 +92,7 @@ struct ListView: View {
                 }
                 .fileImporter(isPresented: $showImporter,
                               allowedContentTypes: [.json]) { result in
-                    if case .success(let urls) = result, let url = urls.first {
+                    if case .success(let url) = result {
                         if url.startAccessingSecurityScopedResource() {
                             defer { url.stopAccessingSecurityScopedResource() }
                             if let data = try? Data(contentsOf: url) { model.importReport(data) }
