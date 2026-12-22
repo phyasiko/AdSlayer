@@ -35,8 +35,7 @@ runner 为 `macos-26`（arm64，默认 Xcode 26.6，自带 iOS 26.5 SDK，与目
 `macos-15` 最高只有 Xcode 26.3 + iOS 26.2 SDK 且 2027-11 停支持，故不再使用）。
 workflow 会自动挑选已安装的最高 Xcode 26.x，
 构建时关闭签名并清空 entitlements（`CODE_SIGN_ENTITLEMENTS=""`，避免占位 App Group 干扰构建），
-构建后校验 App 包（可执行位、内嵌 `libswift*` 运行时、`CFBundleIdentifier`、`MinimumOSVersion`、主程序 SHA-256），
-用 `ditto` 打包保留 framework 符号链接，产物为未签名 `AdSlayer-unsigned.ipa`
+用 `ditto` 打包保留 framework 符号链接（打包前仅 `test -d` 防空包），产物为未签名 `AdSlayer-unsigned.ipa`
 （artifact `AdSlayer-unsigned-ipa`，保留 14 天）；失败时额外上传 `build.log`。本地构建：
 
 ```bash
