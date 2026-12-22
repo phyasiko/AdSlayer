@@ -35,10 +35,18 @@ struct ScanView: View {
         min(1, Double(model.progress.done) / Double(max(model.progress.total, 1)))
     }
 
+    private static var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let v = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(v) (\(b))"
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
+                    LabeledContent("版本", value: Self.appVersion)
                     LabeledContent("App Group", value: model.appGroup)
                     LabeledContent("状态", value: model.status)
                 } header: {

@@ -330,7 +330,7 @@ pbx = f'''// !$*UTF8*$!
 \t\t{APP_DEBUG} /* Debug */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
-\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;\n\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
+\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;\n\t\t\t\tCURRENT_PROJECT_VERSION = 2;\n\t\t\t\tMARKETING_VERSION = 0.1.1;\n\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = Config/Info.plist;
 \t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
@@ -347,7 +347,7 @@ pbx = f'''// !$*UTF8*$!
 \t\t{APP_RELEASE} /* Release */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
-\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;\n\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
+\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;\n\t\t\t\tCURRENT_PROJECT_VERSION = 2;\n\t\t\t\tMARKETING_VERSION = 0.1.1;\n\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = Config/Info.plist;
 \t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
@@ -364,11 +364,11 @@ pbx = f'''// !$*UTF8*$!
 \t\t{CORE_DEBUG} /* Debug */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
-\t\t\t\tCURRENT_PROJECT_VERSION = 1;
+\t\t\t\tCURRENT_PROJECT_VERSION = 2;
 \t\t\t\tDEFINES_MODULE = YES;
 \t\t\t\tDYLIB_INSTALL_NAME_BASE = "@rpath";
 \t\t\t\tGENERATE_INFOPLIST_FILE = YES;
-\t\t\t\tMARKETING_VERSION = 0.1.0;
+\t\t\t\tMARKETING_VERSION = 0.1.1;
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.adslayer.core;
 \t\t\t\tPRODUCT_NAME = AdSlayerCore;
 \t\t\t\tSKIP_INSTALL = YES;
@@ -379,11 +379,11 @@ pbx = f'''// !$*UTF8*$!
 \t\t{CORE_RELEASE} /* Release */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
-\t\t\t\tCURRENT_PROJECT_VERSION = 1;
+\t\t\t\tCURRENT_PROJECT_VERSION = 2;
 \t\t\t\tDEFINES_MODULE = YES;
 \t\t\t\tDYLIB_INSTALL_NAME_BASE = "@rpath";
 \t\t\t\tGENERATE_INFOPLIST_FILE = YES;
-\t\t\t\tMARKETING_VERSION = 0.1.0;
+\t\t\t\tMARKETING_VERSION = 0.1.1;
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.adslayer.core;
 \t\t\t\tPRODUCT_NAME = AdSlayerCore;
 \t\t\t\tSKIP_INSTALL = YES;
