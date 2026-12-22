@@ -1,0 +1,311 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		CDD5825C774DB53A88487C0A /* AdSlayerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0216BADD5A6EB0667FCE216 /* AdSlayerApp.swift */; };
+		A141B55FF4361F09E5805E2C /* Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBBAC905293A583B1913FAB9 /* Views.swift */; };
+		EF3367B5779DD490F40A8021 /* Exporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */; };
+		EC542149449B0122DC0B0BE9 /* Hotd0gEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90BED986E32E2F44E540E328 /* Hotd0gEngine.swift */; };
+		915A1880F2749A0E28EA1106 /* Locker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525683BC42299F9B6878DBAC /* Locker.swift */; };
+		FC51F54D1CB9F1953C2F4999 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 779D4D099006ED13015FFEF2 /* Models.swift */; };
+		42BA3C4461A62D28EE24F337 /* QueryEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21E83B615A2349D53062D70C /* QueryEngine.swift */; };
+		5214BAD57CC966C04A58A991 /* Scanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6119E73FE53413125CE0E22 /* Scanner.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		CFE9F9A75F7AADED0AE63C6E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D0979E03DAE6CBA26C12845A;
+			remoteInfo = AdSlayerCore;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		F0216BADD5A6EB0667FCE216 /* AdSlayerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AdSlayerApp.swift"; path = "AdSlayerApp.swift"; sourceTree = "<group>"; };
+		DBBAC905293A583B1913FAB9 /* Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Views.swift"; path = "Views.swift"; sourceTree = "<group>"; };
+		A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Exporter.swift"; path = "Exporter.swift"; sourceTree = "<group>"; };
+		90BED986E32E2F44E540E328 /* Hotd0gEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Hotd0gEngine.swift"; path = "Hotd0gEngine.swift"; sourceTree = "<group>"; };
+		525683BC42299F9B6878DBAC /* Locker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Locker.swift"; path = "Locker.swift"; sourceTree = "<group>"; };
+		779D4D099006ED13015FFEF2 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Models.swift"; path = "Models.swift"; sourceTree = "<group>"; };
+		21E83B615A2349D53062D70C /* QueryEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QueryEngine.swift"; path = "QueryEngine.swift"; sourceTree = "<group>"; };
+		F6119E73FE53413125CE0E22 /* Scanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Scanner.swift"; path = "Scanner.swift"; sourceTree = "<group>"; };
+		84337AD8D27FCD69AF2C4FC2 /* AdSlayer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AdSlayer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		64133D2BCDD72274D4723519 /* AdSlayerCore.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = AdSlayerCore.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		3F82C27E3C7B567E21C44CAB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		2B731CEFC6751AAE0EC69B98 = {
+			isa = PBXGroup;
+			children = (
+				20F4BD606C0F6D1645AE4919 /* AdSlayer */,
+				6181C844C135BE67318DCF39 /* AdSlayerCore */,
+				0A2C978E52A76F0AA9F68BB5 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		20F4BD606C0F6D1645AE4919 /* AdSlayer */ = {
+			isa = PBXGroup;
+			children = (
+				F0216BADD5A6EB0667FCE216 /* AdSlayerApp.swift */,
+				DBBAC905293A583B1913FAB9 /* Views.swift */,
+			);
+			path = Sources/AdSlayer;
+			sourceTree = "<group>";
+		};
+		6181C844C135BE67318DCF39 /* AdSlayerCore */ = {
+			isa = PBXGroup;
+			children = (
+				A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */,
+				90BED986E32E2F44E540E328 /* Hotd0gEngine.swift */,
+				525683BC42299F9B6878DBAC /* Locker.swift */,
+				779D4D099006ED13015FFEF2 /* Models.swift */,
+				21E83B615A2349D53062D70C /* QueryEngine.swift */,
+				F6119E73FE53413125CE0E22 /* Scanner.swift */,
+			);
+			path = Sources/AdSlayerCore;
+			sourceTree = "<group>";
+		};
+		0A2C978E52A76F0AA9F68BB5 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				84337AD8D27FCD69AF2C4FC2 /* AdSlayer.app */,
+				64133D2BCDD72274D4723519 /* AdSlayerCore.framework */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		E3435DDA2687639586BF0B70 /* AdSlayer */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 813A3B3575841DBFC331A4B7 /* Build configuration list for PBXNativeTarget "AdSlayer" */;
+			buildPhases = (
+				B73F1C99FFF13D8A9C9311BE /* Sources */,
+				3F82C27E3C7B567E21C44CAB /* Frameworks */,
+				2C1156890D363093859B5F7C /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				44A67C8DC1D807D953908A32 /* PBXTargetDependency */,
+			);
+			name = AdSlayer;
+			productName = AdSlayer;
+			productReference = 84337AD8D27FCD69AF2C4FC2 /* AdSlayer.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D0979E03DAE6CBA26C12845A /* AdSlayerCore */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 22BCB96389E4B8B414DBA4F6 /* Build configuration list for PBXNativeTarget "AdSlayerCore" */;
+			buildPhases = (
+				BD9CC51750B6DD6C8A1FA48C /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AdSlayerCore;
+			productName = AdSlayerCore;
+			productReference = 64133D2BCDD72274D4723519 /* AdSlayerCore.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		46F86FAA6BBF9AC94A7E4595 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					E3435DDA2687639586BF0B70 = {
+						CreatedOnToolsVersion = 16.0;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = C33C66E28B3501D071CFB88C /* Build configuration list for PBXProject "AdSlayer" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 2B731CEFC6751AAE0EC69B98;
+			productRefGroup = 0A2C978E52A76F0AA9F68BB5 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E3435DDA2687639586BF0B70 /* AdSlayer */,
+				D0979E03DAE6CBA26C12845A /* AdSlayerCore */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		2C1156890D363093859B5F7C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B73F1C99FFF13D8A9C9311BE /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CDD5825C774DB53A88487C0A /* AdSlayerApp.swift in Sources */,
+				A141B55FF4361F09E5805E2C /* Views.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BD9CC51750B6DD6C8A1FA48C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EF3367B5779DD490F40A8021 /* Exporter.swift in Sources */,
+				EC542149449B0122DC0B0BE9 /* Hotd0gEngine.swift in Sources */,
+				915A1880F2749A0E28EA1106 /* Locker.swift in Sources */,
+				FC51F54D1CB9F1953C2F4999 /* Models.swift in Sources */,
+				42BA3C4461A62D28EE24F337 /* QueryEngine.swift in Sources */,
+				5214BAD57CC966C04A58A991 /* Scanner.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		44A67C8DC1D807D953908A32 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D0979E03DAE6CBA26C12845A /* AdSlayerCore */;
+			targetProxy = CFE9F9A75F7AADED0AE63C6E /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		6F0B85FC643AF9C218F627EA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		1B05A9D10F61E514E88AF240 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		4CF9E94418EB14931A5453D9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.adslayer.app;
+				PRODUCT_NAME = AdSlayer;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		01C5DD840EB3D74B2FF3C172 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.adslayer.app;
+				PRODUCT_NAME = AdSlayer;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		C91445A6D0D648470F3A47C7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEFINES_MODULE = YES;
+				PRODUCT_NAME = AdSlayerCore;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		7A614B81530DFE267A881898 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEFINES_MODULE = YES;
+				PRODUCT_NAME = AdSlayerCore;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C33C66E28B3501D071CFB88C /* Build configuration list for PBXProject "AdSlayer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6F0B85FC643AF9C218F627EA /* Debug */,
+				1B05A9D10F61E514E88AF240 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		813A3B3575841DBFC331A4B7 /* Build configuration list for PBXNativeTarget "AdSlayer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4CF9E94418EB14931A5453D9 /* Debug */,
+				01C5DD840EB3D74B2FF3C172 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		22BCB96389E4B8B414DBA4F6 /* Build configuration list for PBXNativeTarget "AdSlayerCore" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C91445A6D0D648470F3A47C7 /* Debug */,
+				7A614B81530DFE267A881898 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+}
