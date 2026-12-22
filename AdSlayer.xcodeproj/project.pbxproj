@@ -11,6 +11,7 @@
 		EF3367B5779DD490F40A8021 /* Exporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */; };
 		915A1880F2749A0E28EA1106 /* Locker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525683BC42299F9B6878DBAC /* Locker.swift */; };
 		FC51F54D1CB9F1953C2F4999 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 779D4D099006ED13015FFEF2 /* Models.swift */; };
+		B37C6EB6A029F61760325FB6 /* PathLeak.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B7F75CCEBF52A1BA009DA4E /* PathLeak.swift */; };
 		42BA3C4461A62D28EE24F337 /* QueryEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21E83B615A2349D53062D70C /* QueryEngine.swift */; };
 		5214BAD57CC966C04A58A991 /* Scanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6119E73FE53413125CE0E22 /* Scanner.swift */; };
 		DB249DB9D0FF833647E29581 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6F9973165E2B0FD4A3AAC566 /* Assets.xcassets */; };
@@ -34,6 +35,7 @@
 		A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Exporter.swift"; path = "Exporter.swift"; sourceTree = "<group>"; };
 		525683BC42299F9B6878DBAC /* Locker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Locker.swift"; path = "Locker.swift"; sourceTree = "<group>"; };
 		779D4D099006ED13015FFEF2 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Models.swift"; path = "Models.swift"; sourceTree = "<group>"; };
+		5B7F75CCEBF52A1BA009DA4E /* PathLeak.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PathLeak.swift"; path = "PathLeak.swift"; sourceTree = "<group>"; };
 		21E83B615A2349D53062D70C /* QueryEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QueryEngine.swift"; path = "QueryEngine.swift"; sourceTree = "<group>"; };
 		F6119E73FE53413125CE0E22 /* Scanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Scanner.swift"; path = "Scanner.swift"; sourceTree = "<group>"; };
 		6F9973165E2B0FD4A3AAC566 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -92,6 +94,7 @@
 				A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */,
 				525683BC42299F9B6878DBAC /* Locker.swift */,
 				779D4D099006ED13015FFEF2 /* Models.swift */,
+				5B7F75CCEBF52A1BA009DA4E /* PathLeak.swift */,
 				21E83B615A2349D53062D70C /* QueryEngine.swift */,
 				F6119E73FE53413125CE0E22 /* Scanner.swift */,
 			);
@@ -206,6 +209,7 @@
 				EF3367B5779DD490F40A8021 /* Exporter.swift in Sources */,
 				915A1880F2749A0E28EA1106 /* Locker.swift in Sources */,
 				FC51F54D1CB9F1953C2F4999 /* Models.swift in Sources */,
+				B37C6EB6A029F61760325FB6 /* PathLeak.swift in Sources */,
 				42BA3C4461A62D28EE24F337 /* QueryEngine.swift in Sources */,
 				5214BAD57CC966C04A58A991 /* Scanner.swift in Sources */,
 			);

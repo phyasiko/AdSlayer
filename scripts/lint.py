@@ -122,7 +122,67 @@ if hygiene_fail:
     for x in hygiene_fail: print("  " + x)
 else:
     print("concurrency/API hygiene OK")
-if hygiene_fail:
+
+# ---- spec drift guards -------------------------------------------------------
+# 锚定到上游 forcequitOS/worse_query 的源码事实与该项目的构建约束，
+# 防止「凭记忆改常量 / 改调用方式」再次引入不一致。
+spec_fail = []
+qe = open(os.path.join(SRC, 'AdSlayerCore', 'QueryEngine.swift'), encoding='utf-8').read()
+required = [
+    ('classAppContainer: UInt64 = 7', 'container class 7 (upstream)'),
+    ('partCaches: UInt64 = 3', 'part 3 = Library/Caches (upstream)'),
+    ('flagsIOS26: UInt64 = 0x0000000800000000', 'alt flags for iOS 26 AppGroup (upstream)'),
+    ('flagsDefault: UInt64 = 0x0000008000000000', 'default flags (upstream)'),
+    ('"container_query_set_group_identifiers"', 'upstream query symbol'),
+    ('"container_query_operation_set_flags"', 'upstream flags symbol'),
+    ('"container_query_operation_set_part"', 'upstream part symbol'),
+    ('"container_copy_sandbox_token"', 'upstream token symbol'),
+    ('free(token)', 'sandbox token is a malloc string and must be free()d'),
+    ('operatingSystemVersion.majorVersion', 'flags rule must follow upstream majorVersion==26 && Shared/AppGroup'),
+]
+for needle, desc in required:
+    if needle not in qe:
+        spec_fail.append('QueryEngine.swift missing: ' + desc)
+if 'xpc_release(token' in qe or 'xpcRelease(token' in qe:
+    spec_fail.append('QueryEngine.swift: sandbox token must not be released with xpc_release')
+
+app_text = open(os.path.join(SRC, 'AdSlayer', 'AdSlayerApp.swift'), encoding='utf-8').read()
+if 'PathLeak.children' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: missing PathLeak enumeration fallback (parent-dir mint is not allowed on iOS 26)')
+if 'mintAccessHandles' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: lock/rollback must re-mint sandbox extensions')
+if not os.path.exists(os.path.join(SRC, 'AdSlayerCore', 'PathLeak.swift')):
+    spec_fail.append('AdSlayerCore/PathLeak.swift missing')
+
+pbx_path = os.path.join(ROOT, 'AdSlayer.xcodeproj', 'project.pbxproj')
+if os.path.exists(pbx_path):
+    pbx_text = open(pbx_path, encoding='utf-8').read()
+    if pbx_text.count('DYLIB_INSTALL_NAME_BASE = "@rpath";') < 2:
+        spec_fail.append('project.pbxproj: AdSlayerCore Debug/Release must set DYLIB_INSTALL_NAME_BASE=@rpath')
+    if '@executable_path/Frameworks' not in pbx_text:
+        spec_fail.append('project.pbxproj: app target missing @executable_path/Frameworks rpath')
+    if 'PathLeak.swift' not in pbx_text:
+        spec_fail.append('project.pbxproj: PathLeak.swift not in project (re-run scripts/gen_project.py)')
+
+wf_path = os.path.join(ROOT, '.github', 'workflows', 'build-ipa.yml')
+if os.path.exists(wf_path):
+    wf_text = open(wf_path, encoding='utf-8').read()
+    for needle, desc in [
+        ('otool -L "$BIN"', 'package step must check executable dylib paths'),
+        ('otool -D "$FW"', 'package step must check framework install name'),
+        ('CODE_SIGNING_ALLOWED=NO', 'unsigned build flags'),
+        ('ditto -c -k --sequesterRsrc --keepParent', 'framework symlink-safe packaging'),
+    ]:
+        if needle not in wf_text:
+            spec_fail.append('build-ipa.yml missing: ' + desc)
+
+if spec_fail:
+    print("SPEC FAIL:")
+    for x in spec_fail: print("  " + x)
+else:
+    print("spec guards OK (upstream constants / rpath / packaging checks)")
+
+if hygiene_fail or spec_fail:
     sys.exit(1)
 
 sys.exit(1 if (bad or pat_fail) else 0)

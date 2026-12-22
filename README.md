@@ -10,7 +10,8 @@
 ```
 Sources/
   AdSlayerCore/          # 纯逻辑，无 UI
-    QueryEngine.swift    # worse_query：class-7 MCM 查询 + sandbox token
+    QueryEngine.swift    # worse_query：class-7 MCM 查询 + sandbox token（对照上游实现）
+    PathLeak.swift       # fsgetpath 按 inode 枚举容器路径（上游 pathleak 同算法）
     Models.swift         # Candidate / ScanReport / LockRecord
     Scanner.swift        # 有界深度枚举容器、关键词打分、进度回调
     Locker.swift         # 清空 + chmod 0555 + 只读占位；记录/回滚
@@ -65,11 +66,17 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 ## 扫描性能策略
 
 - 先尝试对 `Data/Application` 父目录 mint 一次：若扩展覆盖子树，一个 token 扫全部容器（快路径）。
-- 若不覆盖子树，退回逐容器 mint → 最多 4 个扫描并发（`DispatchSemaphore` 限流）→ 扫完立即 `release(handle:)`。
+  **iOS 26 通常不允许对 App 容器父目录签发扩展**（上游 worse_query 的 `ContentView.swift` 注释：
+  父目录扩展只在 AppGroup 与 iOS 27 的 System 目录可用），因此这一步失败是预期内的。
+- 父目录拿不到容器列表时，自动改用 `PathLeak`（与上游 `pathleak.m` 同算法：`statfs` 取 fsid，
+  用 `fsgetpath` 按 inode 1…N 反查 `/var/mobile/Containers/Data/Application/*` 的直接子项），
+  再逐容器 mint → 最多 4 个扫描并发（`DispatchSemaphore` 限流）→ 扫完立即 `release(handle:)`。
 - 目录枚举用 `opendir/readdir` 的 `d_type`，普通文件不再 `lstat`；每容器 metadata（bundleId/应用名）只解析一次。
 - 有界：默认深度 4 / 每容器 4000 项；深度 6 / 12000 项；命中广告目录后不再向下递归。
 - 取消扫描会保留已完成容器的候选并回到界面，不会卡在「扫描中」。
 - 扫描、导入、锁定期间通过 `beginBackgroundTask` 申请短暂后台时间；仍建议保持前台。
+- 扫描结束时释放所有扩展句柄；**锁定 / 回滚前会重新 mint**（`mintAccessHandles`），
+  否则没有扩展时 `chmod` / 删除会被沙盒拒绝。
 
 ## 路径安全（可锁范围）
 
@@ -103,11 +110,20 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 | -7 | `sandbox_extension_consume` 失败 |
 | -8 | 查询超时（8s） |
 
-> flag 选择与官方 `worse_query` 一致：只有目标路径在 `Shared/AppGroup` 下且系统为 iOS 26.x 时才用
-> `0x0000000800000000`（alt flags）；扫描的 App 数据容器一律用 `0x0000008000000000`。
-> App 内日志会用 `MCM.describe(code)` 显示上表对应的可读原因。
+> flag 选择严格照上游 `worse_query/ContentView.swift`：只有目标路径包含
+> `/var/mobile/Containers/Shared/AppGroup` **且** 系统主版本 == 26 时才用
+> `0x0000000800000000`（alt flags）；其余（含所有 App 数据容器、iOS 27 的 AppGroup）一律用
+> `0x0000008000000000`。`container_copy_sandbox_token` 返回的是 malloc 字符串，用 `free()` 释放
+> （不是 xpc 对象，误用 `xpc_release` 会崩溃）。App 内日志会用 `MCM.describe(code)` 显示可读原因。
 
 ## 编译验证
 
 本仓库用 GitHub Actions macOS runner（`macos-26` + 自动切换 Xcode 26.x）实际编译验证，
 产物为未签名 IPA，需自行签名（签名时须保留 App Group entitlement）。
+
+打包步骤带两条回归校验：`otool -L` 拒绝任何非系统/非 `@rpath` 的绝对依赖；
+`otool -D` 确认 `AdSlayerCore` 的 install name 为 `@rpath/...`（此前漏设
+`DYLIB_INSTALL_NAME_BASE=@rpath` 导致安装后点击即闪退）。
+
+`scripts/lint.py` 里的 spec guards 会把上述关键事实锚定住（上游常量、`free(token)`、
+pathleak 回退、锁定前重新 mint、rpath 设置、workflow 校验），改坏即报错。

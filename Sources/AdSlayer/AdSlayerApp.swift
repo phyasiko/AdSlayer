@@ -97,10 +97,11 @@ final class AppModel: ObservableObject {
         let replacement = #selector(UIDocumentPickerViewController.adslayer_init(forOpeningContentTypes:asCopy:))
         guard let o = class_getInstanceMethod(UIDocumentPickerViewController.self, original),
               let r = class_getInstanceMethod(UIDocumentPickerViewController.self, replacement) else { return }
-        // 若系统未来改了选择器行为，用户仍可正常手动选文件（只是可能退回原有卡顿风险）。
-        // 仅在两个方法都存在时交换，交换后再做一次 verify，失败则撤销交换。
+        // 交换后用 IMP 比对验证：交换生效时原 selector 的实现应等于替换方法的原 IMP；
+        // 不生效就换回去，避免留下半交换状态（之前用 class_respondsToSelector 校验是恒真的假检查）。
+        let replacementImp = method_getImplementation(r)
         method_exchangeImplementations(o, r)
-        if !class_respondsToSelector(UIDocumentPickerViewController.self, replacement) {
+        if method_getImplementation(o) != replacementImp {
             method_exchangeImplementations(o, r)
         }
     }
@@ -172,31 +173,46 @@ final class AppModel: ObservableObject {
             guard let self = self else { return }
             let base = "/private/var/mobile/Containers/Data/Application"
 
-            // ① 先 mint 容器父目录：成功且能读子目录时，一次 mint 覆盖全部容器。
+            // ① 先试容器父目录一次 mint（iOS 27 的 AppGroup/System 等才支持父目录扩展；
+            //    iOS 26 的 App 容器只允许逐容器 mint，见 PathLeak.swift 注释）。
+            //    若扩展确实覆盖子树，一个 token 就能扫全部容器（快路径）。
             let parentHandle = mcm.mint(groupId: group, targetPath: base)
-            let roots = (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []
             var sharedHandle: Int64 = -1
-            if parentHandle >= 0, let first = roots.first,
-               (try? FileManager.default.contentsOfDirectory(atPath: base + "/" + first)) != nil {
-                sharedHandle = parentHandle
-                self.postLog("parent mint ok: 1 token covers \(roots.count) containers")
-            } else if parentHandle >= 0 {
-                self.postLog("parent mint returned \(parentHandle) but subtree unreadable; per-container mint")
-                mcm.release(handle: parentHandle)
+            var full: [String] = []
+            if parentHandle >= 0 {
+                let names = (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []
+                if let first = names.first,
+                   (try? FileManager.default.contentsOfDirectory(atPath: base + "/" + first)) != nil {
+                    sharedHandle = parentHandle
+                    full = names.map { base + "/" + $0 }
+                    self.postLog("parent mint ok: 1 token covers \(full.count) containers")
+                } else {
+                    self.postLog("parent mint returned \(parentHandle) but subtree unreadable; per-container mint")
+                    mcm.release(handle: parentHandle)
+                }
             } else {
-                self.postLog("parent mint failed (\(parentHandle): \(MCM.describe(parentHandle))); unescaped listing gave \(roots.count) containers")
+                self.postLog("parent mint failed (\(parentHandle): \(MCM.describe(parentHandle)))")
             }
 
-            let full = roots.map { base + "/" + $0 }
+            // ② 父目录列表拿不到时，用 fsgetpath 反查容器路径（与官方 pathleak 同算法）。
+            if full.isEmpty {
+                self.postLog("enumerating containers via pathleak (fsgetpath)…")
+                full = PathLeak.children(of: base, isCancelled: { [weak self] in self?.isCancelled() ?? true })
+                self.postLog("pathleak found \(full.count) containers")
+            }
+
             self.postLog("containers found: \(full.count)")
             if full.isEmpty {
                 mcm.release()
                 let why = parentHandle >= 0
-                    ? "父目录已授权但无法列出子目录"
-                    : "父目录 mint = \(parentHandle)（\(MCM.describe(parentHandle))）"
+                    ? "父目录已授权但无法列出子目录，且 pathleak 未找到容器"
+                    : "父目录 mint = \(parentHandle)（\(MCM.describe(parentHandle))），pathleak 未找到容器"
                 self.fail("未发现任何 App 容器：\(why)")
                 return
             }
+            // 不可变快照：下面的并发闭包只读这个 let，避免捕获可变 var。
+            let containers = full
+            self.postProgress(0, containers.count, "")
 
             let scanner = Scanner()
             // Concurrent scan workers mutate these through a lock; wrap them in a
@@ -221,29 +237,33 @@ final class AppModel: ObservableObject {
                     if releaseAfter { mcm.release(handle: handle) }
                     box.add(found)
                     let done = box.markCompleted()
-                    self.postProgress(done, full.count, name)
+                    self.postProgress(done, containers.count, name)
                     flight.signal()
                     allDone.leave()
                 }
             }
 
             var aborted = false
-            for (i, container) in full.enumerated() {
+            var attempted = 0
+            var failedCount = 0
+            for (i, container) in containers.enumerated() {
                 if self.isCancelled() { break }
                 if sharedHandle >= 0 {
                     box.bumpEscaped()
                     submitScan(container, handle: sharedHandle, releaseAfter: false)
                 } else {
                     let h = mcm.mint(groupId: group, targetPath: container)
+                    attempted += 1
                     if h >= 0 {
                         box.bumpEscaped()
                         submitScan(container, handle: h, releaseAfter: true)
                     } else {
+                        failedCount += 1
                         box.addMintError(h)
-                    }
-                    if i == 0 {
-                        self.postLog("mint class-7 token => \(h)")
-                        if h < 0 {
+                        if i == 0 { self.postLog("mint class-7 token => \(h)") }
+                        // 只有连续前 3 个容器都失败才认定逃逸本身不可用（App Group 未签对等）；
+                        // 单个容器失败不应中断其余容器的扫描。
+                        if failedCount >= 3 && failedCount == attempted {
                             aborted = true
                             self.fail("mint failed (\(h): \(MCM.describe(h)))")
                             break
@@ -267,7 +287,7 @@ final class AppModel: ObservableObject {
                     osVersion: "iOS \(systemVersion)",
                     escape: "worse_query",
                     scanMode: deep ? "deep" : "fast",
-                    appsScanned: full.count,
+                    appsScanned: containers.count,
                     candidates: cs
                 )
                 self.finishCancelled(partial: partial)
@@ -283,8 +303,36 @@ final class AppModel: ObservableObject {
                 candidates: cs
             )
             let errSummary = errs.map { "\($0.key):\($0.value)" }.sorted().joined(separator: " ")
-            self.finishScan(final, escaped: esc, total: full.count, errSummary: errSummary)
+            self.finishScan(final, escaped: esc, total: containers.count, errSummary: errSummary)
         }
+    }
+
+    /// 锁定 / 回滚前重新申请沙盒扩展：扫描结束时句柄已释放，没有扩展时
+    /// chmod / 删除会被沙盒拒绝（之前漏了这一步会导致所有锁定都失败）。
+    /// 先试父目录一次授权，失败再逐容器 mint；返回的句柄由调用方 release。
+    nonisolated static func mintAccessHandles(mcm: MCM?, group: String,
+                                              targetPaths: [String]) -> [Int64] {
+        guard let mcm = mcm else { return [] }
+        let containers = Set(targetPaths.compactMap { Locker.containerRoot(ofPath: $0) })
+            .map { $0.hasPrefix("/var/") ? "/private" + $0 : $0 }
+        guard !containers.isEmpty else { return [] }
+
+        let base = "/private/var/mobile/Containers/Data/Application"
+        let parent = mcm.mint(groupId: group, targetPath: base)
+        if parent >= 0 {
+            if let first = containers.first,
+               (try? FileManager.default.contentsOfDirectory(atPath: first)) != nil {
+                return [parent]
+            }
+            mcm.release(handle: parent)
+        }
+
+        var handles: [Int64] = []
+        for container in containers {
+            let h = mcm.mint(groupId: group, targetPath: container)
+            if h >= 0 { handles.append(h) }
+        }
+        return handles
     }
 
     // MARK: - main-thread hops
@@ -460,14 +508,19 @@ final class AppModel: ObservableObject {
         locking = true
         // 清空目录 + chmod 可能涉及几十个目录，放到后台线程避免卡 UI。
         let locker = self.locker
+        let mcm = self.mcm
+        let group = self.appGroup
+        let targets = snapshot.candidates.filter { $0.locked }.map { $0.path }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let handles = Self.mintAccessHandles(mcm: mcm, group: group, targetPaths: targets)
+            defer { if let mcm = mcm { for h in handles { mcm.release(handle: h) } } }
             let res = locker.apply(report: snapshot)
             DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.lockRecords += res.applied
                 self.saveLockRecords()
                 self.locking = false
-                self.logs.append("locked \(res.applied.count), failed \(res.failed.count)")
+                self.logs.append("locked \(res.applied.count), failed \(res.failed.count) (access tokens: \(handles.count))")
                 if !res.failed.isEmpty {
                     let names = res.failed.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
                     self.logs.append("lock failed: \(names)")
@@ -481,7 +534,12 @@ final class AppModel: ObservableObject {
         guard !records.isEmpty, !locking, !scanning else { return }
         locking = true
         let locker = self.locker
+        let mcm = self.mcm
+        let group = self.appGroup
+        let targets = records.map { $0.path }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let handles = Self.mintAccessHandles(mcm: mcm, group: group, targetPaths: targets)
+            defer { if let mcm = mcm { for h in handles { mcm.release(handle: h) } } }
             locker.rollback(records)
             DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
@@ -499,7 +557,11 @@ final class AppModel: ObservableObject {
         locking = true
         let target = record
         let locker = self.locker
+        let mcm = self.mcm
+        let group = self.appGroup
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let handles = Self.mintAccessHandles(mcm: mcm, group: group, targetPaths: [target.path])
+            defer { if let mcm = mcm { for h in handles { mcm.release(handle: h) } } }
             locker.rollback(target)
             DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }

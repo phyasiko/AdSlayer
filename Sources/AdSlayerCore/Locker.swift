@@ -30,6 +30,20 @@ public struct LockError: Error, CustomStringConvertible {
 public final class Locker: @unchecked Sendable {
     public init() {}
 
+    /// `/var/mobile/Containers/Data/Application/<UUID>/...` -> container root
+    /// (`/var/mobile/Containers/Data/Application/<UUID>`). Keeps the `/var` form.
+    public static func containerRoot(ofPath path: String) -> String? {
+        var p = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.hasPrefix("/private/var/") { p.removeFirst("/private".count) }
+        while p.contains("//") { p = p.replacingOccurrences(of: "//", with: "/") }
+        let marker = "/var/mobile/Containers/Data/Application/"
+        guard let r = p.range(of: marker) else { return nil }
+        let tail = p[r.upperBound...]
+        guard let uuid = tail.split(separator: "/").first.map(String.init),
+              !uuid.isEmpty, uuid != ".", uuid != ".." else { return nil }
+        return String(p[..<r.upperBound]) + uuid
+    }
+
     /// Only app data containers under /var/mobile/Containers/Data/Application/<UUID>/ may be
     /// touched, only inside Library/Caches or tmp, and never the container root itself.
     /// Also rejects any "." / ".." component anywhere in the path.

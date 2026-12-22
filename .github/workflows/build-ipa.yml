@@ -82,6 +82,14 @@ jobs:
             echo "$BAD"
             exit 1
           fi
+          # 同时确认内嵌 framework 的 LC_ID_DYLIB 是 @rpath/...（主程序的 LC_LOAD_DYLIB 用的就是它）。
+          FW="Payload/AdSlayer.app/Frameworks/AdSlayerCore.framework/AdSlayerCore"
+          test -f "$FW" || { echo "package error: missing embedded framework"; exit 1; }
+          FW_ID="$(otool -D "$FW" | tail -n 1)"
+          case "$FW_ID" in
+            @rpath/*) echo "framework install name ok: $FW_ID" ;;
+            *) echo "package error: bad framework install name: $FW_ID"; exit 1 ;;
+          esac
           # ditto 保留框架里的符号链接（framework Versions/Current 等），zip -r 会破坏它们。
           ditto -c -k --sequesterRsrc --keepParent Payload AdSlayer-unsigned.ipa
           ls -lb AdSlayer-unsigned.ipa

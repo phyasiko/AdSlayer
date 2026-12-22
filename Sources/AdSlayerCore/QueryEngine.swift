@@ -51,7 +51,7 @@ public final class MCM: @unchecked Sendable {
     private let xpcStringCreate: @convention(c) (UnsafePointer<CChar>) -> Ptr?
     private let xpcRelease: @convention(c) (Ptr) -> Void
     private let consume: @convention(c) (UnsafePointer<CChar>) -> Int64
-    private let releaseExt: @convention(c) (Int64) -> Void
+    private let releaseExt: @convention(c) (Int64) -> Int32
 
     /// 当前持有的沙盒扩展句柄集合。并发扫描时每个容器可能各自持有一个句柄，
     /// 由调用方通过 `release(handle:)` 单独释放；`release()` 释放全部句柄。
@@ -87,12 +87,14 @@ public final class MCM: @unchecked Sendable {
             guard let p = dlsym(handle, name) else { missing.append(name); return nil }
             return unsafeBitCast(p, to: type)
         }
-        func fromProcess<T>(_ name: String, fallbackLib: String, as type: T.Type) -> T? {
+        func fromProcess<T>(_ name: String, fallbackLibs: [String], as type: T.Type) -> T? {
             if let p = dlsym(rtldDefault, name) {
                 return unsafeBitCast(p, to: type)
             }
-            if let h = dlopen(fallbackLib, RTLD_NOW | RTLD_LOCAL), let p = dlsym(h, name) {
-                return unsafeBitCast(p, to: type)
+            for lib in fallbackLibs {
+                if let h = dlopen(lib, RTLD_NOW | RTLD_LOCAL), let p = dlsym(h, name) {
+                    return unsafeBitCast(p, to: type)
+                }
             }
             missing.append(name)
             return nil
@@ -106,10 +108,11 @@ public final class MCM: @unchecked Sendable {
               let f5 = fromLib("container_query_get_single_result", cm, as: (@convention(c) (Ptr) -> Ptr?).self),
               let f6 = fromLib("container_copy_sandbox_token", cm, as: (@convention(c) (Ptr) -> UnsafeMutablePointer<CChar>?).self),
               let f7 = fromLib("container_query_free", cm, as: (@convention(c) (Ptr) -> Void).self),
-              let xs = fromProcess("xpc_string_create", fallbackLib: "/usr/lib/system/libxpc.dylib", as: (@convention(c) (UnsafePointer<CChar>) -> Ptr?).self),
-              let xr = fromProcess("xpc_release", fallbackLib: "/usr/lib/system/libxpc.dylib", as: (@convention(c) (Ptr) -> Void).self),
-              let sc = fromProcess("sandbox_extension_consume", fallbackLib: "/usr/lib/libSystem.B.dylib", as: (@convention(c) (UnsafePointer<CChar>) -> Int64).self),
-              let sr = fromProcess("sandbox_extension_release", fallbackLib: "/usr/lib/libSystem.B.dylib", as: (@convention(c) (Int64) -> Void).self)
+              let xs = fromProcess("xpc_string_create", fallbackLibs: ["/usr/lib/system/libxpc.dylib"], as: (@convention(c) (UnsafePointer<CChar>) -> Ptr?).self),
+              let xr = fromProcess("xpc_release", fallbackLibs: ["/usr/lib/system/libxpc.dylib"], as: (@convention(c) (Ptr) -> Void).self),
+              // sandbox_extension_* 在 libsystem_sandbox.dylib；libSystem.B 只作最后回落。
+              let sc = fromProcess("sandbox_extension_consume", fallbackLibs: ["/usr/lib/system/libsystem_sandbox.dylib", "/usr/lib/libSystem.B.dylib"], as: (@convention(c) (UnsafePointer<CChar>) -> Int64).self),
+              let sr = fromProcess("sandbox_extension_release", fallbackLibs: ["/usr/lib/system/libsystem_sandbox.dylib", "/usr/lib/libSystem.B.dylib"], as: (@convention(c) (Int64) -> Int32).self)
         else {
             Self.initFailureReason = "missing symbols: " + missing.joined(separator: ", ")
             return nil
@@ -157,9 +160,11 @@ public final class MCM: @unchecked Sendable {
         defer { cfRelease(key) }
 
         guard let raw = copy(task, key, nil) else { return [] }
-        // takeRetainedValue 取得所有权并桥接为 Swift [String]（值拷贝）；不 release，由 ARC 管。
+        // Copy 规则：调用方持有 +1，takeRetainedValue 接管所有权；先转 NSArray 再取 String，
+        // 避免 CFArray -> [String] 直接条件桥接在不同系统上的边界差异。
         let value = Unmanaged<AnyObject>.fromOpaque(raw).takeRetainedValue()
-        return (value as? [String]) ?? []
+        guard let arr = value as? NSArray else { return [] }
+        return arr.compactMap { $0 as? String }
     }
 
     /// 官方 worse_query 的 flag 选择规则：
@@ -167,8 +172,14 @@ public final class MCM: @unchecked Sendable {
     ///   访问 App 数据容器（/var/mobile/Containers/Data/Application/...）无论 26/27 都用默认 flags。
     /// 本 App 扫的都是 App 数据容器，所以默认走 flagsDefault。
     static func flags(forTarget path: String) -> UInt64 {
-        if #available(iOS 27.0, *) { return flagsDefault }
-        return path.contains("/var/mobile/Containers/Shared/AppGroup") ? flagsIOS26 : flagsDefault
+        // 官方 worse_query/ContentView.swift 的原规则：
+        //   path.contains("/var/mobile/Containers/Shared/AppGroup") && majorVersion == 26
+        // 才用 alt flags；其余（含 iOS 27 的 AppGroup、所有 App 数据容器）用默认 flags。
+        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        if major == 26 && path.contains("/var/mobile/Containers/Shared/AppGroup") {
+            return flagsIOS26
+        }
+        return flagsDefault
     }
 
     /// 把 mint 的负返回值翻译成可读原因（日志 / 错误提示用）。
@@ -323,7 +334,7 @@ public final class MCM: @unchecked Sendable {
         handlesLock.lock()
         let existed = activeHandles.remove(handle) != nil
         handlesLock.unlock()
-        if existed { releaseExt(handle) }
+        if existed { _ = releaseExt(handle) }
     }
 
     /// 释放本实例持有的全部句柄（异常路径 / 退出时的兜底）。
@@ -332,6 +343,6 @@ public final class MCM: @unchecked Sendable {
         let all = activeHandles
         activeHandles.removeAll()
         handlesLock.unlock()
-        for h in all { releaseExt(h) }
+        for h in all { _ = releaseExt(h) }
     }
 }
