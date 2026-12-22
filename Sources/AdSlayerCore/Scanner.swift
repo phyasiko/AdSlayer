@@ -5,13 +5,15 @@
 //  Enumerates app data containers (reached through the sandbox-escape engine)
 //  and produces Candidate ad-cache locations.
 //
-//  Design notes (answering "scan whole disk is slow"):
-//   * We do NOT read file contents and do NOT recurse infinitely.
-//   * We enumerate each app container to a bounded depth (default 4) and only
-//     feed directories whose name looks ad/SDK-related into the candidate list.
-//   * Enumeration is streaming and reports progress via a closure, so the UI can
-//     show a progress bar and cancel.
-//   * Metadata only: lstat. Never open() image/video files.
+//  Performance notes (whole-disk scans are large):
+//   * Never open() file contents; metadata only (readdir + lstat fallback).
+//   * `readdir` gives d_type, so regular files cost no syscall at all
+//     (previously every entry did an lstat).
+//   * Depth is bounded (default 4 / deep 6) and entries per container are
+//     capped (default 4000 / deep 12000); matching ad dirs are not recursed.
+//   * Container identity (bundleId / display name) is resolved ONCE per
+//     container instead of once per candidate directory.
+//   * Streaming - reports progress and honours cancellation on every step.
 //
 
 import Foundation
@@ -48,8 +50,6 @@ public final class Scanner {
         "market", "recommend",
     ]
 
-    private let fm = FileManager.default
-
     public init() {}
 
     /// Enumerate candidate directories under each app container.
@@ -62,54 +62,95 @@ public final class Scanner {
         for (i, root) in containerRoots.enumerated() {
             if options.isCancelled() { break }
             options.progress(i, total, (root as NSString).lastPathComponent)
-            enumerateContainer(root: root, options: options, into: &results)
+            autoreleasepool {
+                enumerateContainer(root: root, options: options, into: &results)
+            }
         }
         options.progress(total, total, "done")
         return results.sorted { $0.score > $1.score }
     }
 
-    private func enumerateContainer(root: String, options: ScanOptions, into out: inout [Candidate]) {
-        var count = 0
-        func walk(_ dir: String, _ depth: Int) {
-            if count >= options.maxEntriesPerContainer || options.isCancelled() { return }
-            let kids = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
-            for name in kids {
-                if count >= options.maxEntriesPerContainer { return }
-                count += 1
-                let p = (dir as NSString).appendingPathComponent(name)
+    // MARK: - Traversal
+
+    private struct DirEntryInfo {
+        let name: String
+        let isDirectory: Bool
+    }
+
+    /// One `opendir/readdir` pass. Uses `d_type` to classify entries without
+    /// lstat; falls back to lstat only for DT_UNKNOWN / DT_LNK.
+    private static func listDirectory(_ path: String) -> [DirEntryInfo]? {
+        guard let dir = opendir(path) else { return nil }
+        defer { closedir(dir) }
+        var out: [DirEntryInfo] = []
+        while let ent = readdir(dir) {
+            var raw = ent.pointee.d_name
+            let rawSize = MemoryLayout.size(ofValue: raw)
+            let name: String = withUnsafePointer(to: &raw) { ptr in
+                ptr.withMemoryRebound(to: CChar.self, capacity: rawSize) {
+                    String(cString: $0)
+                }
+            }
+            if name == "." || name == ".." { continue }
+            // POSIX: DT_UNKNOWN=0, DT_DIR=4, DT_LNK=10
+            let dtype = ent.pointee.d_type
+            var isDir = false
+            if dtype == 4 {
+                isDir = true
+            } else if dtype == 0 || dtype == 10 {
                 var st = stat()
-                guard lstat(p, &st) == 0 else { continue }
-                let isDir = (st.st_mode & S_IFMT) == S_IFDIR
-                if isDir {
-                    let (score, reasons) = scoreDirectory(name: name, path: p)
-                    if score >= 40 {
-                        let (fc, bytes, samples) = shallowStats(p)
-                        out.append(Candidate(
-                            path: p, kind: .directory,
-                            bundleId: Locate.bundleId(forContainer: root),
-                            appName: Locate.appName(forContainer: root),
-                            score: score, reasons: reasons,
-                            fileCount: fc, totalBytes: bytes, sampleNames: samples
-                        ))
-                        // A strong ad dir: don't recurse it (we'd only harvest noise).
-                        continue
-                    }
-                    if depth < options.depthLimit { walk(p, depth + 1) }
+                if lstat(path + "/" + name, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR {
+                    isDir = true
+                }
+            }
+            out.append(DirEntryInfo(name: name, isDirectory: isDir))
+        }
+        return out
+    }
+
+    private func enumerateContainer(root: String, options: ScanOptions, into out: inout [Candidate]) {
+        // Identity resolved once per container (was re-read per candidate dir).
+        let bundleId = Locate.bundleId(forContainer: root)
+        let appName = Locate.appName(forContainer: root)
+
+        var count = 0
+        var stack: [(path: String, depth: Int)] = [(root, 0)]
+        while let item = stack.popLast() {
+            if count >= options.maxEntriesPerContainer || options.isCancelled() { return }
+            guard let entries = Self.listDirectory(item.path) else { continue }
+            for e in entries {
+                if count >= options.maxEntriesPerContainer || options.isCancelled() { return }
+                count += 1
+                guard e.isDirectory else { continue }
+                let p = item.path + "/" + e.name
+                let (score, reasons) = scoreDirectory(name: e.name, path: p)
+                if score >= 40 {
+                    let (fc, bytes, samples) = shallowStats(p)
+                    out.append(Candidate(
+                        path: p, kind: .directory,
+                        bundleId: bundleId, appName: appName,
+                        score: score, reasons: reasons,
+                        fileCount: fc, totalBytes: bytes, sampleNames: samples
+                    ))
+                    // A strong ad dir: don't recurse it (we'd only harvest noise).
+                    continue
+                }
+                if item.depth < options.depthLimit {
+                    stack.append((p, item.depth + 1))
                 }
             }
         }
-        walk(root, 0)
     }
 
     private func shallowStats(_ dir: String) -> (Int, Int64, [String]) {
+        guard let entries = Self.listDirectory(dir) else { return (0, 0, []) }
         var fc = 0; var bytes: Int64 = 0; var samples: [String] = []
-        let kids = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
-        for n in kids.prefix(500) {
+        for e in entries.prefix(500) {
             fc += 1
-            let p = (dir as NSString).appendingPathComponent(n)
+            let p = dir + "/" + e.name
             var st = stat()
             if lstat(p, &st) == 0 { bytes += Int64(st.st_size) }
-            if samples.count < 12 { samples.append(n) }
+            if samples.count < 12 { samples.append(e.name) }
         }
         return (fc, bytes, samples)
     }

@@ -1,12 +1,15 @@
 name: build-adslayer-ipa
 
+# 只允许手动触发（workflow_dispatch），避免每次 push 自动排队编译。
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: build-adslayer-ipa
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -22,19 +25,42 @@ jobs:
       - name: Build
         run: |
           set -o pipefail
-          xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build | tee build.log
+          xcodebuild -project AdSlayer.xcodeproj \
+            -scheme AdSlayer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build | tee build.log
 
-      - name: Package
+      - name: Package IPA
         run: |
-          APP=$(find build -name 'AdSlayer.app' -maxdepth 6 | head -1)
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name 'AdSlayer.app' | head -1)
           echo "APP=$APP"
           test -n "$APP"
-          mkdir -p Payload && cp -R "$APP" Payload/
+          rm -rf Payload AdSlayer-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
           zip -qry AdSlayer-unsigned.ipa Payload
           ls -lh AdSlayer-unsigned.ipa
+          test -f Payload/AdSlayer.app/AdSlayer
+          test -d Payload/AdSlayer.app/Frameworks/AdSlayerCore.framework
 
-      - name: Upload
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: AdSlayer-unsigned-ipa
           path: AdSlayer-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore

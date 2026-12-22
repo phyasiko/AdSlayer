@@ -50,6 +50,8 @@ FRAMEWORKS_PHASE_APP = oid("frameworksphase:app")
 EMBED_PHASE_APP = oid("embedphase:app")
 
 # Link + embed the AdSlayerCore.framework into the app bundle
+ASSETS_REF = oid("ref:assets")
+BUILD_FILE_ASSETS = oid("build:assets")
 BUILD_FILE_LINK_CORE = oid("build:link:core")
 BUILD_FILE_EMBED_CORE = oid("build:embed:core")
 
@@ -73,6 +75,7 @@ for f in APP_FILES:
     file_refs.append(f'''\t\t{ref(f)} /* {f} */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "{f}"; path = "{f}"; sourceTree = "<group>"; }};''')
 for f in CORE_FILES:
     file_refs.append(f'''\t\t{ref("core:" + f)} /* {f} */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "{f}"; path = "{f}"; sourceTree = "<group>"; }};''')
+file_refs.append(f'''\t\t{ASSETS_REF} /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; }};''')
 file_refs.append(f'''\t\t{APP_PRODUCT} /* AdSlayer.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AdSlayer.app; sourceTree = BUILT_PRODUCTS_DIR; }};''')
 file_refs.append(f'''\t\t{CORE_PRODUCT} /* AdSlayerCore.framework */ = {{isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = AdSlayerCore.framework; sourceTree = BUILT_PRODUCTS_DIR; }};''')
 
@@ -83,13 +86,14 @@ for f in APP_FILES:
 for f in CORE_FILES:
     build_files.append(f'''\t\t{build_file("core:" + f)} /* {f} in Sources */ = {{isa = PBXBuildFile; fileRef = {ref("core:" + f)} /* {f} */; }};''')
 
+build_files.append(f'''\t\t{BUILD_FILE_ASSETS} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {ASSETS_REF} /* Assets.xcassets */; }};''')
 build_files.append(f'''\t\t{BUILD_FILE_LINK_CORE} /* AdSlayerCore.framework in Frameworks */ = {{isa = PBXBuildFile; fileRef = {CORE_PRODUCT} /* AdSlayerCore.framework */; }};''')
 build_files.append(f'''\t\t{BUILD_FILE_EMBED_CORE} /* AdSlayerCore.framework in Embed Frameworks */ = {{isa = PBXBuildFile; fileRef = {CORE_PRODUCT} /* AdSlayerCore.framework */; settings = {{ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }}; }};''')
 
 app_source_refs = "\n".join(f'\t\t\t\t{build_file("app:" + f)} /* {f} in Sources */,' for f in APP_FILES)
 core_source_refs = "\n".join(f'\t\t\t\t{build_file("core:" + f)} /* {f} in Sources */,' for f in CORE_FILES)
 
-app_file_refs = "\n".join(f'\t\t\t\t{ref(f)} /* {f} */,' for f in APP_FILES)
+app_file_refs = f'\t\t\t\t{ASSETS_REF} /* Assets.xcassets */,\n' + "\n".join(f'\t\t\t\t{ref(f)} /* {f} */,' for f in APP_FILES)
 core_file_refs = "\n".join(f'\t\t\t\t{ref("core:" + f)} /* {f} */,' for f in CORE_FILES)
 
 TESTS_DIR = os.path.join(ROOT, "Tests")
@@ -258,6 +262,7 @@ pbx = f'''// !$*UTF8*$!
 \t\t\tisa = PBXResourcesBuildPhase;
 \t\t\tbuildActionMask = 2147483647;
 \t\t\tfiles = (
+\t\t\t\t{BUILD_FILE_ASSETS} /* Assets.xcassets in Resources */,
 \t\t\t);
 \t\t\trunOnlyForDeploymentPostprocessing = 0;
 \t\t}};
@@ -323,7 +328,7 @@ pbx = f'''// !$*UTF8*$!
 \t\t{APP_DEBUG} /* Debug */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
-\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
+\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;\n\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = Config/Info.plist;
 \t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
@@ -340,7 +345,7 @@ pbx = f'''// !$*UTF8*$!
 \t\t{APP_RELEASE} /* Release */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
-\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
+\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;\n\t\t\t\tCODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = Config/Info.plist;
 \t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
@@ -358,6 +363,7 @@ pbx = f'''// !$*UTF8*$!
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
 \t\t\t\tDEFINES_MODULE = YES;
+\t\t\t\tGENERATE_INFOPLIST_FILE = YES;
 \t\t\t\tPRODUCT_NAME = AdSlayerCore;
 \t\t\t\tSWIFT_VERSION = 5.0;
 \t\t\t}};
@@ -367,6 +373,7 @@ pbx = f'''// !$*UTF8*$!
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
 \t\t\t\tDEFINES_MODULE = YES;
+\t\t\t\tGENERATE_INFOPLIST_FILE = YES;
 \t\t\t\tPRODUCT_NAME = AdSlayerCore;
 \t\t\t\tSWIFT_VERSION = 5.0;
 \t\t\t}};

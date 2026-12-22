@@ -20,23 +20,30 @@ final class AppModel: ObservableObject {
     @Published var logs: [String] = []
     @Published var status: String = "idle"
     @Published var errorText: String?
+    @Published var importing = false
+    @Published var locking = false
+    @Published private(set) var lockRecords: [LockRecord] = []
 
     let mcm: MCM?
     let locker = Locker()
-    private(set) var lockRecords: [LockRecord] = []
 
     private let cancelLock = NSLock()
     private var cancelled = false
 
     /// App Group from the signed entitlements. Override via UserDefaults if needed.
-    var appGroup: String {
+    /// Cached: 每次访问都调 SecTask 既慢又可能被 SwiftUI body 反复求值。
+    private lazy var cachedAppGroup: String = {
         let e = MCM.entitlementsAppGroups()
         return e.first ?? UserDefaults.standard.string(forKey: "adslayer.group") ?? "group.REPLACE_ME.adslayer"
-    }
+    }()
+    var appGroup: String { cachedAppGroup }
 
     init() {
         self.mcm = MCM()
+        self.lockRecords = Self.loadLockRecords()
     }
+
+    // MARK: - Cancellation
 
     /// Thread-safe: called from the UI while a background scan is running.
     func cancelScan() {
@@ -57,11 +64,13 @@ final class AppModel: ObservableObject {
         cancelLock.unlock()
     }
 
+    // MARK: - Scan
+
     /// Everything that touches the (escaped) filesystem runs off the main
     /// thread so the progress bar can actually repaint.
     ///
-    /// 1) 枚举全部 App 容器根
-    /// 2) 对每个容器：mint 一个沙盒扩展 → 扫描 → release
+    /// 1) mint 容器父目录一次：若扩展对子目录生效，一个 token 就能扫全部容器（快路径）
+    /// 2) 否则退回逐容器 mint → 并发扫描（最多 4 个在飞）→ 扫完立即释放该容器句柄
     /// 3) 汇总报告
     func startScan(deep: Bool = false) {
         guard !scanning else { return }
@@ -69,6 +78,7 @@ final class AppModel: ObservableObject {
         scanning = true
         errorText = nil
         logs.removeAll()
+        progress = (0, 0, "")
         let group = appGroup
         let deviceName = UIDevice.current.name
         let systemVersion = UIDevice.current.systemVersion
@@ -80,52 +90,107 @@ final class AppModel: ObservableObject {
         }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            // worse_query 每次只为一个目标路径签发扩展：逐容器 mint/扫描/release。
+            guard let self = self else { return }
             let base = "/private/var/mobile/Containers/Data/Application"
+
+            // ① 先 mint 容器父目录：成功且能读子目录时，一次 mint 覆盖全部容器。
+            let parentHandle = mcm.mint(groupId: group, targetPath: base)
             let roots = (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []
+            var sharedHandle: Int64 = -1
+            if parentHandle >= 0, let first = roots.first,
+               (try? FileManager.default.contentsOfDirectory(atPath: base + "/" + first)) != nil {
+                sharedHandle = parentHandle
+                self.postLog("parent mint ok: 1 token covers \(roots.count) containers")
+            } else if parentHandle >= 0 {
+                self.postLog("parent mint returned \(parentHandle) but subtree unreadable; per-container mint")
+                mcm.release(handle: parentHandle)
+            } else {
+                self.postLog("parent mint failed (\(parentHandle)); unescaped listing gave \(roots.count) containers")
+            }
+
             let full = roots.map { base + "/" + $0 }
-            self?.postLog("containers found: \(full.count)")
+            self.postLog("containers found: \(full.count)")
+            if full.isEmpty {
+                mcm.release()
+                self.fail("未发现任何 App 容器（沙盒逃逸未生效，父目录 mint = \(parentHandle)）")
+                return
+            }
 
             let scanner = Scanner()
+            let collectLock = NSLock()
             var candidates: [Candidate] = []
             var escaped = 0
             var mintErrors: [Int: Int] = [:]
-            var aborted = false
-            var cancelledByUser = false
+            var completed = 0
 
-            for (i, container) in full.enumerated() {
-                if self?.isCancelled() ?? true { cancelledByUser = true; break }
-                self?.postProgress(i, full.count, (container as NSString).lastPathComponent)
+            let scanQueue = DispatchQueue(label: "com.adslayer.scan", qos: .userInitiated, attributes: .concurrent)
+            let flight = DispatchSemaphore(value: 4)
+            let allDone = DispatchGroup()
+            let opts = ScanOptions(
+                depthLimit: deep ? 6 : 4,
+                maxEntriesPerContainer: deep ? 12000 : 4000,
+                isCancelled: { [weak self] in self?.isCancelled() ?? true }
+            )
 
-                let h = mcm.mint(groupId: group, targetPath: container)
-                if h >= 0 {
-                    escaped += 1
-                    let opts = ScanOptions(
-                        depthLimit: deep ? 6 : 4,
-                        maxEntriesPerContainer: deep ? 12000 : 4000,
-                        progress: { _, _, _ in },
-                        isCancelled: { [weak self] in self?.isCancelled() ?? true }
-                    )
-                    candidates += scanner.scan(containerRoots: [container], options: opts)
-                    mcm.release()
-                } else {
-                    mintErrors[h, default: 0] += 1
+            func submitScan(_ container: String, handle: Int64, releaseAfter: Bool) {
+                let name = (container as NSString).lastPathComponent
+                flight.wait()
+                allDone.enter()
+                scanQueue.async {
+                    let found = scanner.scan(containerRoots: [container], options: opts)
+                    if releaseAfter { mcm.release(handle: handle) }
+                    collectLock.lock()
+                    candidates += found
+                    completed += 1
+                    let done = completed
+                    collectLock.unlock()
+                    self.postProgress(done, full.count, name)
+                    flight.signal()
+                    allDone.leave()
                 }
-                if i == 0 {
-                    self?.postLog("mint class-7 token => \(h)")
-                    if h < 0 {
-                        // 第一个容器就失败，说明 App Group entitlement 没配对或系统版本不匹配。
-                        aborted = true
-                        self?.fail("mint failed (\(h)). No escape active — check App Group entitlement / iOS version.")
-                        break
+            }
+
+            var aborted = false
+            for (i, container) in full.enumerated() {
+                if self.isCancelled() { break }
+                if sharedHandle >= 0 {
+                    escaped += 1
+                    submitScan(container, handle: sharedHandle, releaseAfter: false)
+                } else {
+                    let h = mcm.mint(groupId: group, targetPath: container)
+                    if h >= 0 {
+                        escaped += 1
+                        submitScan(container, handle: h, releaseAfter: true)
+                    } else {
+                        collectLock.lock()
+                        mintErrors[h, default: 0] += 1
+                        collectLock.unlock()
+                    }
+                    if i == 0 {
+                        self.postLog("mint class-7 token => \(h)")
+                        if h < 0 {
+                            // 第一个容器就失败，说明 App Group entitlement 没配对或系统版本不匹配。
+                            aborted = true
+                            self.fail("mint failed (\(h)). No escape active — check App Group entitlement / iOS version.")
+                            break
+                        }
                     }
                 }
             }
 
+            allDone.wait()
+            if sharedHandle >= 0 { mcm.release(handle: sharedHandle) }
+            mcm.release()   // 兜底：释放任何残留句柄
             if aborted { return }
-            // 用户中途取消：保留已扫出的部分候选，并复位 scanning（否则 UI 永远卡在扫描中）。
-            if cancelledByUser || (self?.isCancelled() ?? true) {
-                self?.finishCancelled(kept: candidates.count)
+
+            collectLock.lock()
+            let cs = candidates
+            let esc = escaped
+            let errs = mintErrors
+            collectLock.unlock()
+
+            if self.isCancelled() {
+                self.finishCancelled(kept: cs.count)
                 return
             }
 
@@ -135,10 +200,10 @@ final class AppModel: ObservableObject {
                 escape: "worse_query",
                 scanMode: deep ? "deep" : "fast",
                 appsScanned: full.count,
-                candidates: candidates
+                candidates: cs
             )
-            let errSummary = mintErrors.map { "\($0.key):\($0.value)" }.sorted().joined(separator: " ")
-            self?.finishScan(final, escaped: escaped, total: full.count, errSummary: errSummary)
+            let errSummary = errs.map { "\($0.key):\($0.value)" }.sorted().joined(separator: " ")
+            self.finishScan(final, escaped: esc, total: full.count, errSummary: errSummary)
         }
     }
 
@@ -187,30 +252,91 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: import AI-updated report, then lock flagged entries
-    func importReport(_ data: Data) {
-        do {
-            let r = try Exporter.importReport(data)
-            report = r
-            let flagged = r.candidates.filter { $0.locked }.count
-            status = "imported: \(flagged) flagged to lock"
-            logs.append("imported report: \(flagged) flagged to lock")
-            errorText = nil
-        } catch {
-            errorText = "import failed: \(error.localizedDescription)"
+    // MARK: - Import (AI-updated report)
+
+    /// 从「文件」选中的 URL 导入：安全作用域访问 + NSFileCoordinator（iCloud 占位
+    /// 文件会先在协调读里下载完全）+ JSON 解码，全部在后台队列完成，最后回主线程。
+    func importFile(_ url: URL) {
+        guard !importing else { return }
+        importing = true
+        errorText = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+            var coordError: NSError?
+            var readResult: Result<Data, Error>?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { readURL in
+                readResult = Result { try Data(contentsOf: readURL) }
+            }
+
+            let result: Result<ScanReport, Error>
+            if let e = coordError {
+                result = .failure(e)
+            } else if let r = readResult {
+                result = r.flatMap { data in Result<ScanReport, Error> { try Exporter.importReport(data) } }
+            } else {
+                let msg = "文件无法读取（可能仍在 iCloud 下载，请稍后再试）"
+                result = .failure(NSError(domain: "AdSlayer", code: 1,
+                                          userInfo: [NSLocalizedDescriptionKey: msg]))
+            }
+
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.importing = false
+                switch result {
+                case .success(let r):
+                    self.report = r
+                    let flagged = r.candidates.filter { $0.locked }.count
+                    self.status = "imported: \(flagged) flagged to lock"
+                    self.logs.append("imported report: \(flagged) flagged to lock")
+                    self.errorText = nil
+                case .failure(let error):
+                    self.errorText = "导入失败：\(Self.describe(error))"
+                }
+            }
         }
     }
 
+    static func describe(_ error: Error) -> String {
+        if let e = error as? DecodingError {
+            switch e {
+            case .keyNotFound(let k, _):
+                return "缺少字段 \(k.stringValue)"
+            case .typeMismatch(_, let ctx):
+                return "字段类型不对：\(ctx.codingPath.map { $0.stringValue }.joined(separator: "."))"
+            case .valueNotFound(_, let ctx):
+                return "字段为空：\(ctx.codingPath.map { $0.stringValue }.joined(separator: "."))"
+            case .dataCorrupted(let ctx):
+                return "不是合法 JSON（\(ctx.debugDescription)）"
+            @unknown default:
+                break
+            }
+        }
+        return error.localizedDescription
+    }
+
+    /// 手动标记 / 取消标记某个候选（导入前后都可调整）。
+    func toggleLock(_ candidate: Candidate) {
+        guard var r = report,
+              let idx = r.candidates.firstIndex(where: { $0.id == candidate.id }) else { return }
+        r.candidates[idx].locked.toggle()
+        report = r
+    }
+
+    // MARK: - Lock / rollback
+
     func applyLocks() {
-        guard let r = report else { return }
-        guard !scanning else { return }
+        guard let r = report, !locking, !scanning else { return }
+        locking = true
         // 清空目录 + chmod 可能涉及几十个目录，放到后台线程避免卡 UI。
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             let res = self.locker.apply(report: r)
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
+            DispatchQueue.main.async {
                 self.lockRecords += res.applied
+                self.saveLockRecords()
+                self.locking = false
                 self.logs.append("locked \(res.applied.count), failed \(res.failed.count)")
                 if !res.failed.isEmpty {
                     let names = res.failed.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
@@ -222,14 +348,39 @@ final class AppModel: ObservableObject {
 
     func rollbackLocks() {
         let records = lockRecords
-        guard !records.isEmpty else { return }
+        guard !records.isEmpty, !locking, !scanning else { return }
+        locking = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             self?.locker.rollback(records)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.lockRecords.removeAll()
+                self.saveLockRecords()
+                self.locking = false
                 self.logs.append("rolled back \(records.count)")
             }
         }
+    }
+
+    // MARK: - Lock record persistence (rollback survives app relaunch)
+
+    private static var lockRecordsURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base.appendingPathComponent("lock-records.json")
+    }
+
+    private static func loadLockRecords() -> [LockRecord] {
+        guard let data = try? Data(contentsOf: lockRecordsURL) else { return [] }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return (try? dec.decode([LockRecord].self, from: data)) ?? []
+    }
+
+    private func saveLockRecords() {
+        let enc = JSONEncoder()
+        enc.dateDecodingStrategy = .iso8601
+        guard let data = try? enc.encode(lockRecords) else { return }
+        try? data.write(to: Self.lockRecordsURL, options: .atomic)
     }
 }

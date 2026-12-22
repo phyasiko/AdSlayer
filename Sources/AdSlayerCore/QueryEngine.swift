@@ -49,7 +49,10 @@ public final class MCM {
     private let consume: @convention(c) (UnsafePointer<CChar>) -> Int64
     private let releaseExt: @convention(c) (Int64) -> Void
 
-    private var token: Int64 = -1
+    /// 当前持有的沙盒扩展句柄集合。并发扫描时每个容器可能各自持有一个句柄，
+    /// 由调用方通过 `release(handle:)` 单独释放；`release()` 释放全部句柄。
+    private let handlesLock = NSLock()
+    private var activeHandles: Set<Int64> = []
     private let semaphore = DispatchSemaphore(value: 0)
     /// 由后台线程写、主调用线程读；用 NSLock 保证可见性与互斥。
     private let resultLock = NSLock()
@@ -221,19 +224,34 @@ public final class MCM {
 
         let handle = consume(tokenPtr.assumingMemoryBound(to: CChar.self))
         guard handle >= 0 else { return -7 }
-        token = handle
+        handlesLock.lock()
+        activeHandles.insert(handle)
+        handlesLock.unlock()
         return handle
     }
 
-    /// 读取当前有效的扩展句柄。
-    public var currentToken: Int64 { token }
+    /// 当前仍有效的扩展句柄数量（调试 / 测试用）。
+    public var activeHandleCount: Int {
+        handlesLock.lock()
+        defer { handlesLock.unlock() }
+        return activeHandles.count
+    }
 
+    /// 释放单个句柄（并发扫描时每个容器一个句柄，扫完即释放）。
+    public func release(handle: Int64) {
+        guard handle >= 0 else { return }
+        handlesLock.lock()
+        let existed = activeHandles.remove(handle) != nil
+        handlesLock.unlock()
+        if existed { releaseExt(handle) }
+    }
+
+    /// 释放本实例持有的全部句柄（异常路径 / 退出时的兜底）。
     public func release() {
-        mintQueue.sync {
-            if token >= 0 {
-                releaseExt(token)
-                token = -1
-            }
-        }
+        handlesLock.lock()
+        let all = activeHandles
+        activeHandles.removeAll()
+        handlesLock.unlock()
+        for h in all { releaseExt(h) }
     }
 }
