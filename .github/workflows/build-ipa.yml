@@ -9,18 +9,46 @@ permissions:
 
 concurrency:
   group: build-adslayer-ipa
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: macos-15
+    # macos-26 runner 自带 Xcode 26.x（iOS 26 SDK），与目标设备 iOS 26.5.1 对齐；
+    # macos-15 默认仍是 Xcode 16.4（iOS 18 SDK），已被 GitHub 标记为即将下线。
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Show toolchain
-        run: xcodebuild -version && swift --version
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          echo "Installed Xcode:"
+          ls -d /Applications/Xcode*.app || true
+          CHOSEN="$(python3 - <<'PY'
+          import glob, re
+          candidates = []
+          for p in glob.glob('/Applications/Xcode_*.app'):
+              m = re.search(r'Xcode_(\d+(?:\.\d+)*)\.app$', p)
+              if not m:
+                  continue
+              v = tuple(int(x) for x in m.group(1).split('.'))
+              if v and v[0] == 26:
+                  candidates.append((v, p))
+          candidates.sort()
+          print(candidates[-1][1] if candidates else '')
+          PY
+          )"
+          if [ -n "$CHOSEN" ] && [ -d "$CHOSEN" ]; then
+            echo "Selecting $CHOSEN"
+            sudo xcode-select -s "$CHOSEN/Contents/Developer"
+          else
+            echo "No Xcode 26 found, using runner default"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          swift --version
 
       - name: Build
         run: |
@@ -28,27 +56,34 @@ jobs:
           xcodebuild -project AdSlayer.xcodeproj \
             -scheme AdSlayer \
             -configuration Release \
-            -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
             DEVELOPMENT_TEAM="" \
+            ASSETCATALOG_COMPILER_OPTIMIZATION=space \
             build | tee build.log
 
       - name: Package IPA
         run: |
-          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name 'AdSlayer.app' | head -1)
-          echo "APP=$APP"
-          test -n "$APP"
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/AdSlayer.app"
+          test -d "$APP"
+          test -f "$APP/AdSlayer"
+          test -d "$APP/Frameworks/AdSlayerCore.framework"
           rm -rf Payload AdSlayer-unsigned.ipa
-          mkdir -p Payload
+          mkdir Payload
           cp -R "$APP" Payload/
-          zip -qry AdSlayer-unsigned.ipa Payload
+          # 去掉未签名构建可能残留的签名目录/描述文件，方便签名工具重签。
+          rm -rf Payload/AdSlayer.app/_CodeSignature Payload/AdSlayer.app/embedded.mobileprovision
+          # ditto 保留框架里的符号链接（framework Versions/Current 等），zip -r 会破坏它们。
+          ditto -c -k --sequesterRsrc --keepParent Payload AdSlayer-unsigned.ipa
           ls -lh AdSlayer-unsigned.ipa
-          test -f Payload/AdSlayer.app/AdSlayer
-          test -d Payload/AdSlayer.app/Frameworks/AdSlayerCore.framework
+          lipo -info Payload/AdSlayer.app/AdSlayer
+          plutil -lint Payload/AdSlayer.app/Info.plist
+          ls -l Payload/AdSlayer.app/Frameworks/AdSlayerCore.framework
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
@@ -56,6 +91,7 @@ jobs:
           name: AdSlayer-unsigned-ipa
           path: AdSlayer-unsigned.ipa
           if-no-files-found: error
+          retention-days: 14
 
       - name: Upload build log on failure
         if: failure()
@@ -64,3 +100,4 @@ jobs:
           name: build-log
           path: build.log
           if-no-files-found: ignore
+          retention-days: 14

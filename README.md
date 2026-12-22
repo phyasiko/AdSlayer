@@ -18,7 +18,7 @@ Sources/
     Exporter.swift       # JSON 导出/导入 + 给 AI 的 prompt 文本
   AdSlayer/              # SwiftUI App（遵循 Apple HIG）
     AdSlayerApp.swift    # AppModel：父目录一次 mint 快路径 / 逐容器 mint 并发扫描
-    Views.swift          # 扫描 / 清单 / 锁定 三页（系统 Form/List、SF Symbols、动态字体）
+    Views.swift          # 扫描 / 清单（搜索、筛选）/ 锁定（单条回滚）三页
     Assets.xcassets      # AppIcon（1024 单尺寸）
 Config/
   Info.plist
@@ -31,14 +31,18 @@ scripts/
 
 ## 构建
 
-GitHub Actions：**仅手动触发**（`workflow_dispatch`，不监听 push）跑 `.github/workflows/build-ipa.yml`，
-runner 为 `macos-15`，使用 `-derivedDataPath build`，产物为未签名 `AdSlayer-unsigned.ipa`
-（artifact `AdSlayer-unsigned-ipa`）；失败时额外上传 `build.log`。本地构建：
+GitHub Actions：**仅手动触发**（`workflow_dispatch`，不监听 push）跑 `.github/workflows/build-ipa.yml`。
+runner 为 `macos-26`（GitHub 已 GA，自带 Xcode 26.x / iOS 26 SDK，与目标设备 iOS 26.5.1 对齐；
+`macos-15` 默认仍是 Xcode 16.4 且即将下线）。workflow 会自动挑选已安装的最高 Xcode 26.x，
+构建时关闭签名并清空 entitlements（`CODE_SIGN_ENTITLEMENTS=""`，避免占位 App Group 干扰构建），
+用 `ditto` 打包保留 framework 符号链接，产物为未签名 `AdSlayer-unsigned.ipa`
+（artifact `AdSlayer-unsigned-ipa`，保留 14 天）；失败时额外上传 `build.log`。本地构建：
 
 ```bash
 xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
-  -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build
+  -destination 'generic/platform=iOS' -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+  CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" build
 ```
 
 改了 `Sources/` 下文件清单后要重跑 `python3 scripts/gen_project.py` 生成工程。
@@ -48,10 +52,15 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 1. 在签名工具（SideStore / AltStore / Feather / Impactor…）里给 App 配置 App Group，
    **并与 `AdSlayer.entitlements` 的 `com.apple.security.application-groups` 值保持一致**。
 2. 打开 App → 扫描（快速/深度）→ 进度条跑完得到候选列表。
-3. 清单页「导出」→ 分享 `adslayer-scan-*.json` 或「拷贝 AI 提示词」→ 发给 AI。
-4. AI 把要锁的项 `locked` 改成 `true`，回传 JSON（全量 report 或仅候选数组均可导入；`.json`/`.txt` 都能选）。
-5. 清单页「导入」→ 左滑可手动标记/取消标记 → 锁定页「按清单锁死已标记目录」（会二次确认）。
-6. 出问题可用「回滚（恢复权限）」（恢复原权限并清掉 `.adslayer-lock` 占位；锁定记录会持久化，重启 App 后仍可回滚）。
+3. 清单页「导出」→「导出给 AI（精简 JSON）」（`adslayer-ai-*.json`，最多 600 条按分数排序，短键省 token）
+   或「拷贝 AI 提示词」（内置判断标准与输出格式）；也可「导出完整 JSON」留档排查。
+4. 把精简 JSON 发给 AI。AI 只需返回 `{"locked": ["/路径1", "/路径2"]}`（也兼容纯路径数组、
+   全量 report、带 `locked` 的候选数组；自动剥离 markdown 代码块、容忍 `/var` 与 `/private/var` 混用）。
+5. 清单页「导入」：与当前扫描报告按路径合并（补全 app/bundle 元数据），自动跳到清单页；
+   可搜索、只看已标记、左滑单条标记或右上角「批量」全选/取消。
+6. 锁定页「按清单锁死已标记目录」（二次确认）。已锁过的路径会自动跳过，不会覆盖原始权限记录。
+7. 出问题可用「回滚全部」或每条记录旁的「恢复」（恢复原权限并清掉 `.adslayer-lock` 占位；
+   锁定记录持久化，重启 App 后仍可回滚）。
 
 ## 扫描性能策略
 
@@ -59,6 +68,8 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 - 若不覆盖子树，退回逐容器 mint → 最多 4 个扫描并发（`DispatchSemaphore` 限流）→ 扫完立即 `release(handle:)`。
 - 目录枚举用 `opendir/readdir` 的 `d_type`，普通文件不再 `lstat`；每容器 metadata（bundleId/应用名）只解析一次。
 - 有界：默认深度 4 / 每容器 4000 项；深度 6 / 12000 项；命中广告目录后不再向下递归。
+- 取消扫描会保留已完成容器的候选并回到界面，不会卡在「扫描中」。
+- 扫描、导入、锁定期间通过 `beginBackgroundTask` 申请短暂后台时间；仍建议保持前台。
 
 ## 关键限制（务必读）
 
@@ -90,5 +101,5 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 
 ## 编译验证
 
-本仓库用 GitHub Actions macOS runner（`macos-15`，Xcode 16）实际编译验证，
+本仓库用 GitHub Actions macOS runner（`macos-26`，Xcode 26）实际编译验证，
 产物为未签名 IPA，需自行签名（签名时须保留 App Group entitlement）。

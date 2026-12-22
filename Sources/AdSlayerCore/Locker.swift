@@ -31,11 +31,16 @@ public final class Locker {
     public init() {}
 
     /// Lock one candidate directory. Returns a LockRecord if applied.
+    /// Returns nil when the path is missing, already read-only (nothing to do),
+    /// or chmod fails.
     @discardableResult
     public func lock(_ candidate: Candidate, clearContents: Bool = true) -> LockRecord? {
         let path = candidate.path
         var st = stat()
         guard lstat(path, &st) == 0 else { return nil }
+        // Already locked / read-only: skipping prevents overwriting the saved
+        // original mode with 0555 (which would make rollback a no-op).
+        if (st.st_mode & 0o222) == 0 { return nil }
         let isDir = (st.st_mode & S_IFMT) == S_IFDIR
 
         let record = LockRecord(
@@ -48,15 +53,20 @@ public final class Locker {
         )
 
         if isDir {
-            // 1. optionally clear ad assets
+            // 1. optionally clear ad assets (record honestly whether all were removed)
             var cleared = false
             if clearContents {
                 if let kids = try? FileManager.default.contentsOfDirectory(atPath: path) {
+                    var removedAll = true
                     for n in kids {
                         let child = (path as NSString).appendingPathComponent(n)
-                        try? FileManager.default.removeItem(atPath: child)
+                        do {
+                            try FileManager.default.removeItem(atPath: child)
+                        } catch {
+                            removedAll = false
+                        }
                     }
-                    cleared = true
+                    cleared = removedAll
                 }
             }
             // 2. drop the marker BEFORE chmod 0555 (chmod makes the dir read-only,
@@ -81,10 +91,17 @@ public final class Locker {
     public func apply(report: ScanReport) -> (applied: [LockRecord], failed: [String]) {
         var applied: [LockRecord] = []
         var failed: [String] = []
+        var seen = Set<String>()
         for c in report.candidates where c.locked {
+            if !seen.insert(c.path).inserted { continue }
             if let r = lock(c) { applied.append(r) } else { failed.append(c.path) }
         }
         return (applied, failed)
+    }
+
+    /// Restore a single previously locked entry.
+    public func rollback(_ record: LockRecord) {
+        rollback([record])
     }
 
     /// Restore a set of previously locked entries using the saved LockRecords.

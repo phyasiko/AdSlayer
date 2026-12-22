@@ -3,14 +3,24 @@ import UIKit
 import UniformTypeIdentifiers
 import AdSlayerCore
 
+func formatBytes(_ n: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
+}
+
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        TabView {
-            ScanView().tabItem { Label("扫描", systemImage: "magnifyingglass") }
-            ListView().tabItem { Label("清单", systemImage: "list.bullet") }
-            LockView().tabItem { Label("锁定", systemImage: "lock.shield") }
+        TabView(selection: $model.selectedTab) {
+            ScanView()
+                .tabItem { Label("扫描", systemImage: "magnifyingglass") }
+                .tag(0)
+            ListView()
+                .tabItem { Label("清单", systemImage: "list.bullet") }
+                .tag(1)
+            LockView()
+                .tabItem { Label("锁定", systemImage: "lock.shield") }
+                .tag(2)
         }
     }
 }
@@ -54,11 +64,16 @@ struct ScanView: View {
                             model.startScan(deep: deep)
                         }
                         .buttonStyle(.borderedProminent)
+                        if let r = model.report, !r.candidates.isEmpty {
+                            Button("查看清单（\(r.candidates.count) 项）") {
+                                model.selectedTab = 1
+                            }
+                        }
                     }
                 } header: {
                     Text("扫描")
                 } footer: {
-                    Text("深度扫描：深度 6 层 / 每容器 12000 项；默认：4 层 / 4000 项。")
+                    Text("深度扫描：深度 6 层 / 每容器 12000 项；默认：4 层 / 4000 项。扫描期间请保持 App 在前台，切到后台系统会暂停。")
                 }
 
                 Section("日志") {
@@ -104,7 +119,7 @@ struct CandidateRow: View {
     }
 
     private var sizeText: String {
-        ByteCountFormatter.string(fromByteCount: candidate.totalBytes, countStyle: .file)
+        formatBytes(candidate.totalBytes)
     }
 
     var body: some View {
@@ -135,17 +150,41 @@ struct ListView: View {
     @EnvironmentObject var model: AppModel
     @State private var showImporter = false
     @State private var onlyFlagged = false
+    @State private var query = ""
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func visibleCandidates(_ r: ScanReport) -> [Candidate] {
+        let q = trimmedQuery
+        return r.candidates.filter { c in
+            if onlyFlagged && !c.locked { return false }
+            if q.isEmpty { return true }
+            if c.path.lowercased().contains(q) { return true }
+            if let n = c.appName?.lowercased(), n.contains(q) { return true }
+            if let b = c.bundleId?.lowercased(), b.contains(q) { return true }
+            return false
+        }
+    }
 
     var body: some View {
         NavigationStack {
             listContent
                 .navigationTitle("清单")
+                .searchable(text: $query,
+                            placement: .navigationBarDrawer(displayMode: .always),
+                            prompt: "搜索应用、Bundle ID 或路径")
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
                         Menu {
-                            Button { exportReport() } label: {
-                                Label("分享 JSON 文件", systemImage: "doc.text")
+                            Button { exportReport(compact: true) } label: {
+                                Label("导出给 AI（精简 JSON）", systemImage: "doc.text")
                             }
+                            Button { exportReport(compact: false) } label: {
+                                Label("导出完整 JSON", systemImage: "doc.text.fill")
+                            }
+                            Divider()
                             Button { copyPrompt() } label: {
                                 Label("拷贝 AI 提示词", systemImage: "doc.on.doc")
                             }
@@ -154,7 +193,19 @@ struct ListView: View {
                         }
                         .disabled(model.report == nil)
                     }
-                    ToolbarItem(placement: .navigationBarTrailing) {
+                    ToolbarItemGroup(placement: .navigationBarTrailing) {
+                        if model.report != nil {
+                            Menu {
+                                Button { model.setAllLocked(true) } label: {
+                                    Label("全部标记", systemImage: "checkmark.circle")
+                                }
+                                Button { model.setAllLocked(false) } label: {
+                                    Label("全部取消标记", systemImage: "circle")
+                                }
+                            } label: {
+                                Label("批量", systemImage: "checklist")
+                            }
+                        }
                         Button { showImporter = true } label: {
                             if model.importing {
                                 ProgressView()
@@ -191,27 +242,46 @@ struct ListView: View {
             if let r = model.report {
                 section(r)
             } else {
-                VStack(alignment: .center, spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                    Text("还没有扫描结果").font(.headline)
-                    Text("先到「扫描」页开始扫描").font(.subheadline).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 40)
-                .listRowBackground(Color.clear)
+                emptyRow(title: "还没有扫描结果", subtitle: "先到「扫描」页开始扫描")
             }
         }
     }
 
+    private func emptyRow(title: String, subtitle: String) -> some View {
+        VStack(alignment: .center, spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+            Text(title).font(.headline)
+            Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 40)
+        .listRowBackground(Color.clear)
+    }
+
+    private func emptyText(_ r: ScanReport) -> String {
+        if !trimmedQuery.isEmpty { return "没有匹配搜索的候选。" }
+        if onlyFlagged { return "还没有已标记的候选；左滑某一行可手动标记。" }
+        return "没有候选。"
+    }
+
     @ViewBuilder
     private func section(_ r: ScanReport) -> some View {
-        let flagged = r.candidates.filter { $0.locked }.count
-        let visible = onlyFlagged ? r.candidates.filter { $0.locked } : r.candidates
+        let flagged = r.candidates.filter { $0.locked }
+        let visible = visibleCandidates(r)
+        let flaggedBytes = flagged.reduce(Int64(0)) { $0 + $1.totalBytes }
+        let totalBytes = r.candidates.reduce(Int64(0)) { $0 + $1.totalBytes }
+
+        Section {
+            Toggle("只看已标记", isOn: $onlyFlagged)
+        } footer: {
+            Text("「导出给 AI」生成精简 JSON，发给 AI 后把返回的 JSON 用「导入」导回；也可左滑手动标记。")
+        }
+
         Section {
             if visible.isEmpty {
-                Text("还没有已标记的候选；左滑某一行可手动标记。")
+                Text(emptyText(r))
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
                 ForEach(visible) { c in
@@ -222,21 +292,31 @@ struct ListView: View {
                         }
                 }
             }
-            Toggle("只看已标记", isOn: $onlyFlagged)
         } header: {
-            Text("候选 \(r.candidates.count) 项 · 已标记 \(flagged) 项")
+            Text("候选 \(r.candidates.count) 项（\(formatBytes(totalBytes))）· 已标记 \(flagged.count) 项（\(formatBytes(flaggedBytes))）")
         } footer: {
-            Text("导出 JSON 发给 AI，让它把广告项改为 \"locked\": true 后导回；也可左滑手动标记。")
+            if visible.count != r.candidates.count {
+                Text("当前显示 \(visible.count) 项")
+            }
         }
     }
 
-    private func exportReport() {
-        guard let report = model.report,
-              let data = try? Exporter.export(report) else { return }
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("adslayer-scan-\(Int(Date().timeIntervalSince1970)).json")
+    private func exportReport(compact: Bool) {
+        guard let report = model.report else { return }
         do {
-            try data.write(to: tmp)
+            let data = compact ? try Exporter.exportCompact(report) : try Exporter.export(report)
+            let ts = Int(Date().timeIntervalSince1970)
+            let name = compact ? "adslayer-ai-\(ts).json" : "adslayer-full-\(ts).json"
+            share(data, name: name)
+        } catch {
+            model.errorText = "导出失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func share(_ data: Data, name: String) {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try data.write(to: tmp, options: .atomic)
         } catch {
             model.errorText = "写入导出文件失败：\(error.localizedDescription)"
             return
@@ -245,21 +325,24 @@ struct ListView: View {
         av.completionWithItemsHandler = { _, _, _, _ in
             try? FileManager.default.removeItem(at: tmp)
         }
-        if let root = Self.topViewController() {
-            // iPad: UIActivityViewController 以 popover 呈现，必须给 sourceView + sourceRect，否则崩溃。
-            if let pop = av.popoverPresentationController {
-                pop.sourceView = root.view
-                pop.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 0, height: 0)
-                pop.permittedArrowDirections = []
-            }
-            root.present(av, animated: true)
+        guard let root = Self.topViewController() else {
+            try? FileManager.default.removeItem(at: tmp)
+            model.errorText = "无法打开分享面板"
+            return
         }
+        // iPad: UIActivityViewController 以 popover 呈现，必须给 sourceView + sourceRect，否则崩溃。
+        if let pop = av.popoverPresentationController {
+            pop.sourceView = root.view
+            pop.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 0, height: 0)
+            pop.permittedArrowDirections = []
+        }
+        root.present(av, animated: true)
     }
 
     private func copyPrompt() {
         guard let report = model.report else { return }
         UIPasteboard.general.string = Exporter.promptText(for: report)
-        model.logs.append("copied AI prompt (\(report.candidates.count) candidates)")
+        model.logs.append("copied AI prompt (\(min(report.candidates.count, 600)) candidates)")
     }
 
     /// iOS 15+ keyWindow is deprecated; use the active foreground window scene.
@@ -281,15 +364,23 @@ struct LockView: View {
     @EnvironmentObject var model: AppModel
     @State private var confirmLock = false
 
-    private var flaggedCount: Int {
-        model.report?.candidates.filter { $0.locked }.count ?? 0
+    private var flagged: [Candidate] {
+        model.report?.candidates.filter { $0.locked } ?? []
+    }
+
+    private var flaggedBytes: Int64 {
+        flagged.reduce(Int64(0)) { $0 + $1.totalBytes }
+    }
+
+    private var recentRecords: [LockRecord] {
+        Array(model.lockRecords.suffix(50).reversed())
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("已标记候选", value: "\(flaggedCount)")
+                    LabeledContent("已标记候选", value: "\(flagged.count)（\(formatBytes(flaggedBytes))）")
                     LabeledContent("已锁目录（可回滚）", value: "\(model.lockRecords.count)")
                     Button {
                         confirmLock = true
@@ -303,13 +394,36 @@ struct LockView: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(flaggedCount == 0 || model.locking || model.scanning)
-                    Button("回滚（恢复权限）") { model.rollbackLocks() }
+                    .disabled(flagged.isEmpty || model.locking || model.scanning)
+                    Button("回滚全部（恢复权限）") { model.rollbackLocks() }
                         .disabled(model.lockRecords.isEmpty || model.locking || model.scanning)
                 } header: {
                     Text("执行")
                 } footer: {
                     Text("锁死 = 清空目录内容 + 写入只读占位文件 + chmod 0555。对纯联网实时下发的广告无效（iOS 权限层拦不住）。")
+                }
+
+                if !recentRecords.isEmpty {
+                    Section {
+                        ForEach(recentRecords) { record in
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text((record.path as NSString).lastPathComponent)
+                                        .font(.subheadline).lineLimit(1)
+                                    Text(record.path)
+                                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer()
+                                Button("恢复") { model.rollbackOne(record) }
+                                    .buttonStyle(.borderless)
+                                    .disabled(model.locking || model.scanning)
+                            }
+                        }
+                    } header: {
+                        Text("已锁记录（最近 \(recentRecords.count) 条）")
+                    } footer: {
+                        Text("「恢复」只还原该目录的权限；已清空的内容无法恢复。")
+                    }
                 }
 
                 if let e = model.errorText {
@@ -329,7 +443,7 @@ struct LockView: View {
                 }
             }
             .navigationTitle("锁定")
-            .confirmationDialog("锁死 \(flaggedCount) 个目录？",
+            .confirmationDialog("锁死 \(flagged.count) 个目录？",
                                 isPresented: $confirmLock,
                                 titleVisibility: .visible) {
                 Button("清空并锁死", role: .destructive) { model.applyLocks() }

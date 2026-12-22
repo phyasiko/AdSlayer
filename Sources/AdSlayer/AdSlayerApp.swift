@@ -1,5 +1,8 @@
 import SwiftUI
+import Combine
 import UIKit
+import UniformTypeIdentifiers
+import ObjectiveC
 import AdSlayerCore
 
 @main
@@ -22,6 +25,7 @@ final class AppModel: ObservableObject {
     @Published var errorText: String?
     @Published var importing = false
     @Published var locking = false
+    @Published var selectedTab: Int = 0
     @Published private(set) var lockRecords: [LockRecord] = []
 
     let mcm: MCM?
@@ -29,6 +33,7 @@ final class AppModel: ObservableObject {
 
     private let cancelLock = NSLock()
     private var cancelled = false
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     /// App Group from the signed entitlements. Override via UserDefaults if needed.
     /// Cached: 每次访问都调 SecTask 既慢又可能被 SwiftUI body 反复求值。
@@ -39,8 +44,36 @@ final class AppModel: ObservableObject {
     var appGroup: String { cachedAppGroup }
 
     init() {
+        Self.installDocumentPickerCopyFix()
         self.mcm = MCM()
         self.lockRecords = Self.loadLockRecords()
+    }
+
+    /// SwiftUI `.fileImporter` 底层用 UIDocumentPickerViewController(asCopy: false)
+    /// 打开「文件」/ iCloud 里的文件；本 App 沙盒里嵌套了 App Group 软链与沙盒扩展，
+    /// 原地访问容易卡住或拿不到权限。强制 asCopy=true 让系统先复制到临时目录再交给
+    /// App（与 Erosion 的处理一致）。
+    private static func installDocumentPickerCopyFix() {
+        let original = #selector(UIDocumentPickerViewController.init(forOpeningContentTypes:asCopy:))
+        let replacement = #selector(UIDocumentPickerViewController.adslayer_init(forOpeningContentTypes:asCopy:))
+        guard let o = class_getInstanceMethod(UIDocumentPickerViewController.self, original),
+              let r = class_getInstanceMethod(UIDocumentPickerViewController.self, replacement) else { return }
+        method_exchangeImplementations(o, r)
+    }
+
+    // MARK: - Background task (scan keeps running briefly after backgrounding)
+
+    private func beginBackgroundWork() {
+        endBackgroundWork()
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "AdSlayerScan") { [weak self] in
+            self?.endBackgroundWork()
+        }
+    }
+
+    private func endBackgroundWork() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     // MARK: - Cancellation
@@ -77,6 +110,7 @@ final class AppModel: ObservableObject {
         setCancelled(false)
         scanning = true
         errorText = nil
+        beginBackgroundWork()
         logs.removeAll()
         progress = (0, 0, "")
         let group = appGroup
@@ -190,7 +224,15 @@ final class AppModel: ObservableObject {
             collectLock.unlock()
 
             if self.isCancelled() {
-                self.finishCancelled(kept: cs.count)
+                let partial = ScanReport(
+                    device: deviceName,
+                    osVersion: "iOS \(systemVersion)",
+                    escape: "worse_query",
+                    scanMode: deep ? "deep" : "fast",
+                    appsScanned: full.count,
+                    candidates: cs
+                )
+                self.finishCancelled(partial: partial)
                 return
             }
 
@@ -221,11 +263,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func finishCancelled(kept: Int) {
+    private func finishCancelled(partial: ScanReport) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            if !partial.candidates.isEmpty {
+                self.report = partial
+            }
             self.scanning = false
-            self.status = kept > 0 ? "cancelled: \(kept) candidates" : "cancelled"
+            self.endBackgroundWork()
+            let kept = partial.candidates.count
+            self.status = kept > 0 ? "cancelled: kept \(kept) candidates" : "cancelled"
             self.logs.append("cancelled by user")
         }
     }
@@ -235,6 +282,7 @@ final class AppModel: ObservableObject {
             guard let self = self else { return }
             self.report = report
             self.scanning = false
+            self.endBackgroundWork()
             self.status = "done: \(report.candidates.count) candidates"
             self.logs.append("escaped containers: \(escaped)/\(total)")
             if !errSummary.isEmpty { self.logs.append("mint failures: \(errSummary)") }
@@ -247,6 +295,7 @@ final class AppModel: ObservableObject {
             guard let self = self else { return }
             self.errorText = msg
             self.scanning = false
+            self.endBackgroundWork()
             self.status = "error"
             self.logs.append("ERROR: \(msg)")
         }
@@ -260,6 +309,8 @@ final class AppModel: ObservableObject {
         guard !importing else { return }
         importing = true
         errorText = nil
+        // 捕获当前报告（值语义 + COW），后台导入时与现有候选合并而不是整表覆盖。
+        let base = report
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -274,7 +325,9 @@ final class AppModel: ObservableObject {
             if let e = coordError {
                 result = .failure(e)
             } else if let r = readResult {
-                result = r.flatMap { data in Result<ScanReport, Error> { try Exporter.importReport(data) } }
+                result = r.flatMap { data in
+                    Result<ScanReport, Error> { try Exporter.importReport(data, base: base) }
+                }
             } else {
                 let msg = "文件无法读取（可能仍在 iCloud 下载，请稍后再试）"
                 result = .failure(NSError(domain: "AdSlayer", code: 1,
@@ -291,6 +344,7 @@ final class AppModel: ObservableObject {
                     self.status = "imported: \(flagged) flagged to lock"
                     self.logs.append("imported report: \(flagged) flagged to lock")
                     self.errorText = nil
+                    self.selectedTab = 1
                 case .failure(let error):
                     self.errorText = "导入失败：\(Self.describe(error))"
                 }
@@ -324,15 +378,32 @@ final class AppModel: ObservableObject {
         report = r
     }
 
+    /// 一次标记 / 取消全部候选。
+    func setAllLocked(_ locked: Bool) {
+        guard var r = report else { return }
+        for i in r.candidates.indices { r.candidates[i].locked = locked }
+        report = r
+    }
+
     // MARK: - Lock / rollback
 
     func applyLocks() {
         guard let r = report, !locking, !scanning else { return }
+        // 已经锁过的路径不重复锁（否则会覆盖原始权限记录，导致无法回滚）。
+        let already = Set(lockRecords.map { $0.path })
+        var pending = r
+        for i in pending.candidates.indices where pending.candidates[i].locked && already.contains(pending.candidates[i].path) {
+            pending.candidates[i].locked = false
+        }
+        guard pending.candidates.contains(where: { $0.locked }) else {
+            logs.append("nothing new to lock (all selected paths already locked)")
+            return
+        }
         locking = true
         // 清空目录 + chmod 可能涉及几十个目录，放到后台线程避免卡 UI。
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            let res = self.locker.apply(report: r)
+            let res = self.locker.apply(report: pending)
             DispatchQueue.main.async {
                 self.lockRecords += res.applied
                 self.saveLockRecords()
@@ -362,6 +433,23 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 单条回滚：只恢复指定记录对应的目录权限。
+    func rollbackOne(_ record: LockRecord) {
+        guard !locking, !scanning else { return }
+        locking = true
+        let target = record
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            self.locker.rollback(target)
+            DispatchQueue.main.async {
+                self.lockRecords.removeAll { $0.id == target.id }
+                self.saveLockRecords()
+                self.locking = false
+                self.logs.append("rolled back \((target.path as NSString).lastPathComponent)")
+            }
+        }
+    }
+
     // MARK: - Lock record persistence (rollback survives app relaunch)
 
     private static var lockRecordsURL: URL {
@@ -382,5 +470,13 @@ final class AppModel: ObservableObject {
         enc.dateDecodingStrategy = .iso8601
         guard let data = try? enc.encode(lockRecords) else { return }
         try? data.write(to: Self.lockRecordsURL, options: .atomic)
+    }
+}
+
+
+extension UIDocumentPickerViewController {
+    /// 经 method_exchangeImplementations 替换后，这里再调自身即执行系统原实现。
+    @objc func adslayer_init(forOpeningContentTypes contentTypes: [UTType], asCopy: Bool) -> UIDocumentPickerViewController {
+        return adslayer_init(forOpeningContentTypes: contentTypes, asCopy: true)
     }
 }

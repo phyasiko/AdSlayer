@@ -362,9 +362,13 @@ pbx = f'''// !$*UTF8*$!
 \t\t{CORE_DEBUG} /* Debug */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
+\t\t\t\tCURRENT_PROJECT_VERSION = 1;
 \t\t\t\tDEFINES_MODULE = YES;
 \t\t\t\tGENERATE_INFOPLIST_FILE = YES;
+\t\t\t\tMARKETING_VERSION = 0.1.0;
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.adslayer.core;
 \t\t\t\tPRODUCT_NAME = AdSlayerCore;
+\t\t\t\tSKIP_INSTALL = YES;
 \t\t\t\tSWIFT_VERSION = 5.0;
 \t\t\t}};
 \t\t\tname = Debug;
@@ -372,9 +376,13 @@ pbx = f'''// !$*UTF8*$!
 \t\t{CORE_RELEASE} /* Release */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
+\t\t\t\tCURRENT_PROJECT_VERSION = 1;
 \t\t\t\tDEFINES_MODULE = YES;
 \t\t\t\tGENERATE_INFOPLIST_FILE = YES;
+\t\t\t\tMARKETING_VERSION = 0.1.0;
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.adslayer.core;
 \t\t\t\tPRODUCT_NAME = AdSlayerCore;
+\t\t\t\tSKIP_INSTALL = YES;
 \t\t\t\tSWIFT_VERSION = 5.0;
 \t\t\t}};
 \t\t\tname = Release;
