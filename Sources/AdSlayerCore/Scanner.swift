@@ -19,15 +19,15 @@
 import Foundation
 import Darwin
 
-public struct ScanOptions {
+public struct ScanOptions: Sendable {
     public var depthLimit: Int = 4
     public var maxEntriesPerContainer: Int = 4000
-    public var progress: (_ done: Int, _ total: Int, _ current: String) -> Void
-    public var isCancelled: () -> Bool
+    public var progress: (@Sendable (Int, Int, String) -> Void)
+    public var isCancelled: (@Sendable () -> Bool)
 
     public init(depthLimit: Int = 4, maxEntriesPerContainer: Int = 4000,
-                progress: @escaping (Int, Int, String) -> Void = { _,_,_ in },
-                isCancelled: @escaping () -> Bool = { false }) {
+                progress: @escaping @Sendable (Int, Int, String) -> Void = { _,_,_ in },
+                isCancelled: @escaping @Sendable () -> Bool = { false }) {
         self.depthLimit = depthLimit
         self.maxEntriesPerContainer = maxEntriesPerContainer
         self.progress = progress
@@ -35,7 +35,7 @@ public struct ScanOptions {
     }
 }
 
-public final class Scanner {
+public final class Scanner: @unchecked Sendable {
 
     /// Keyword heuristics. Name match alone already flags many third-party ad SDK caches.
     /// 强特征：足够独特、按「分词/边界」匹配不会误伤普通目录。

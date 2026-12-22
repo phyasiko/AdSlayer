@@ -14,6 +14,39 @@ struct AdSlayerApp: App {
     }
 }
 
+/// Thread-safe accumulator for the parallel scan workers.
+/// `@unchecked Sendable` is sound here because every field is only touched
+/// while holding `lock`.
+final class ScanCollectBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _candidates: [Candidate] = []
+    private var _escaped = 0
+    private var _mintErrors: [Int64: Int] = [:]
+    private var _completed = 0
+
+    func add(_ items: [Candidate]) {
+        lock.lock(); _candidates += items; lock.unlock()
+    }
+    func markCompleted() -> Int {
+        lock.lock(); _completed += 1; let v = _completed; lock.unlock(); return v
+    }
+    func bumpEscaped() {
+        lock.lock(); _escaped += 1; lock.unlock()
+    }
+    func addMintError(_ key: Int64) {
+        lock.lock(); _mintErrors[key, default: 0] += 1; lock.unlock()
+    }
+    var candidates: [Candidate] {
+        lock.lock(); defer { lock.unlock() }; return _candidates
+    }
+    var escaped: Int {
+        lock.lock(); defer { lock.unlock() }; return _escaped
+    }
+    var mintErrors: [Int64: Int] {
+        lock.lock(); defer { lock.unlock() }; return _mintErrors
+    }
+}
+
 /// UI state 只在主线程读写；`@MainActor` 把这一约定交给编译器强制，
 /// 后台扫描线程只读不可变数据并经 `DispatchQueue.main` 回写，跨线程共享的
 /// `cancelled` 用 NSLock 保护（GCD + Swift 5 项目惯例，避免 Swift 6 严格并发
@@ -162,11 +195,9 @@ final class AppModel: ObservableObject {
             }
 
             let scanner = Scanner()
-            let collectLock = NSLock()
-            var candidates: [Candidate] = []
-            var escaped = 0
-            var mintErrors: [Int64: Int] = [:]
-            var completed = 0
+            // Concurrent scan workers mutate these through a lock; wrap them in a
+            // Sendable box so strict concurrency does not flag the captured vars.
+            let box = ScanCollectBox()
 
             let scanQueue = DispatchQueue(label: "com.adslayer.scan", qos: .userInitiated, attributes: .concurrent)
             let flight = DispatchSemaphore(value: 4)
@@ -184,11 +215,8 @@ final class AppModel: ObservableObject {
                 scanQueue.async {
                     let found = scanner.scan(containerRoots: [container], options: opts)
                     if releaseAfter { mcm.release(handle: handle) }
-                    collectLock.lock()
-                    candidates += found
-                    completed += 1
-                    let done = completed
-                    collectLock.unlock()
+                    box.add(found)
+                    let done = box.markCompleted()
                     self.postProgress(done, full.count, name)
                     flight.signal()
                     allDone.leave()
@@ -199,17 +227,15 @@ final class AppModel: ObservableObject {
             for (i, container) in full.enumerated() {
                 if self.isCancelled() { break }
                 if sharedHandle >= 0 {
-                    escaped += 1
+                    box.bumpEscaped()
                     submitScan(container, handle: sharedHandle, releaseAfter: false)
                 } else {
                     let h = mcm.mint(groupId: group, targetPath: container)
                     if h >= 0 {
-                        escaped += 1
+                        box.bumpEscaped()
                         submitScan(container, handle: h, releaseAfter: true)
                     } else {
-                        collectLock.lock()
-                        mintErrors[h, default: 0] += 1
-                        collectLock.unlock()
+                        box.addMintError(h)
                     }
                     if i == 0 {
                         self.postLog("mint class-7 token => \(h)")
@@ -228,11 +254,9 @@ final class AppModel: ObservableObject {
             mcm.release()   // 兜底：释放任何残留句柄
             if aborted { return }
 
-            collectLock.lock()
-            let cs = candidates
-            let esc = escaped
-            let errs = mintErrors
-            collectLock.unlock()
+            let cs = box.candidates
+            let esc = box.escaped
+            let errs = box.mintErrors
 
             if self.isCancelled() {
                 let partial = ScanReport(
@@ -425,7 +449,8 @@ final class AppModel: ObservableObject {
                 pending.candidates[i].locked = false
             }
         }
-        guard pending.candidates.contains(where: { $0.locked }) else {
+        let snapshot = pending   // immutable capture for the background closure
+        guard snapshot.candidates.contains(where: { $0.locked }) else {
             logs.append("nothing new to lock (all selected paths already locked)")
             return
         }
@@ -433,7 +458,7 @@ final class AppModel: ObservableObject {
         // 清空目录 + chmod 可能涉及几十个目录，放到后台线程避免卡 UI。
         let locker = self.locker
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let res = locker.apply(report: pending)
+            let res = locker.apply(report: snapshot)
             DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.lockRecords += res.applied

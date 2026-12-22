@@ -27,7 +27,7 @@ public struct LockError: Error, CustomStringConvertible {
     public var description: String { "chmod failed at \(path): errno \(code)" }
 }
 
-public final class Locker {
+public final class Locker: @unchecked Sendable {
     public init() {}
 
     /// Only app data containers under /var/mobile/Containers/Data/Application/<UUID>/ may be
