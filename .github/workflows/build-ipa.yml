@@ -92,3 +92,9 @@ jobs:
           path: build.log
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Show last 80 lines of build log on failure
+        if: failure()
+        run: |
+          echo "===== build.log tail ====="
+          tail -n 80 build.log 2>/dev/null || echo "(no build.log)"
