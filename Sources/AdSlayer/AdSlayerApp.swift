@@ -154,7 +154,7 @@ final class AppModel: ObservableObject {
             let collectLock = NSLock()
             var candidates: [Candidate] = []
             var escaped = 0
-            var mintErrors: [Int: Int] = [:]
+            var mintErrors: [Int64: Int] = [:]
             var completed = 0
 
             let scanQueue = DispatchQueue(label: "com.adslayer.scan", qos: .userInitiated, attributes: .concurrent)
@@ -467,7 +467,7 @@ final class AppModel: ObservableObject {
 
     private func saveLockRecords() {
         let enc = JSONEncoder()
-        enc.dateDecodingStrategy = .iso8601
+        enc.dateEncodingStrategy = .iso8601
         guard let data = try? enc.encode(lockRecords) else { return }
         try? data.write(to: Self.lockRecordsURL, options: .atomic)
     }
