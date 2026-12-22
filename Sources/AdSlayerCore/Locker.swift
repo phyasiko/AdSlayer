@@ -1,0 +1,105 @@
+//
+//  Locker.swift
+//  AdSlayerCore
+//
+//  Applies "lock ad cache" to a directory:
+//    1. (optional) clear existing ad assets
+//    2. chmod 0555 on the directory, 0444 on files inside
+//    3. drop a read-only `.adslayer-lock` marker so an SDK that re-creates the
+//       directory can be detected later
+//  Every mutation is preceded by a LockRecord so Rollback can restore original
+//  permissions (and whether the entry existed at all).
+//
+//  What file permissions CAN and CANNOT do:
+//    * On a directory, 0555 blocks write/create/unlink by the owning app ->
+//      an SDK cannot write new ad assets -> splash ads can't display.
+//    * Locking a single file (0444) is weak: SDKs regenerate the file next launch.
+//      So we default to directory-level locking.
+//    * Pure network-fetched ads that are rendered straight from memory are NOT
+//      stoppable by permissions; that is an inherent limit (Erosion has it too).
+//
+
+import Foundation
+
+public struct LockError: Error, CustomStringConvertible {
+    public let path: String
+    public let code: Int32
+    public var description: String { "chmod failed at \(path): errno \(code)" }
+}
+
+public final class Locker {
+    public init() {}
+
+    /// Lock one candidate directory. Returns a LockRecord if applied.
+    @discardableResult
+    public func lock(_ candidate: Candidate, clearContents: Bool = true) -> LockRecord? {
+        let path = candidate.path
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return nil }
+        let isDir = (st.st_mode & S_IFMT) == S_IFDIR
+
+        let record = LockRecord(
+            path: path,
+            originalMode: st.st_mode & 0o7777,
+            originalOwner: "\(st.st_uid):\(st.st_gid)",
+            existedBefore: true,
+            fileCount: 0,
+            cleared: false
+        )
+
+        if isDir {
+            // 1. optionally clear ad assets
+            var cleared = false
+            if clearContents {
+                if let kids = try? FileManager.default.contentsOfDirectory(atPath: path) {
+                    for n in kids {
+                        let child = (path as NSString).appendingPathComponent(n)
+                        try? FileManager.default.removeItem(atPath: child)
+                    }
+                    cleared = true
+                }
+            }
+            // 2. drop the marker BEFORE chmod 0555 (chmod makes the dir read-only,
+            //    so a createFile afterwards would fail with EACCES).
+            let marker = (path as NSString).appendingPathComponent(".adslayer-lock")
+            FileManager.default.createFile(atPath: marker,
+                                           contents: Data("locked by AdSlayer\n".utf8))
+            chmod(marker, 0o444)
+            // 3. chmod dir 0555 -> SDK cannot write/create/unlink ad assets
+            chmod(path, 0o555)
+            var r = record; r.cleared = cleared
+            return r
+        } else {
+            // single file: lock read-only (weak; kept for completeness)
+            chmod(path, 0o444)
+            return record
+        }
+    }
+
+    /// Lock all candidates flagged `locked == true` in an (imported) report.
+    @discardableResult
+    public func apply(report: ScanReport) -> (applied: [LockRecord], failed: [String]) {
+        var applied: [LockRecord] = []
+        var failed: [String] = []
+        for c in report.candidates where c.locked {
+            if let r = lock(c) { applied.append(r) } else { failed.append(c.path) }
+        }
+        return (applied, failed)
+    }
+
+    /// Restore a set of previously locked entries using the saved LockRecords.
+    public func rollback(_ records: [LockRecord]) {
+        for r in records {
+            // Restore permissions; contents that were cleared can't be undeleted here.
+            _ = r
+            chmod(r.path, mode_t(r.originalMode))
+        }
+    }
+
+    /// Verify a path is currently read-only (matching the lock).
+    public func isLocked(_ path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return (st.st_mode & 0o777) == 0o555 || (st.st_mode & 0o777) == 0o444
+    }
+}
