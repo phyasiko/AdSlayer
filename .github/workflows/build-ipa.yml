@@ -1,0 +1,40 @@
+name: build-adslayer-ipa
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: xcodebuild -version && swift --version
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build | tee build.log
+
+      - name: Package
+        run: |
+          APP=$(find build -name 'AdSlayer.app' -maxdepth 6 | head -1)
+          echo "APP=$APP"
+          test -n "$APP"
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -qry AdSlayer-unsigned.ipa Payload
+          ls -lh AdSlayer-unsigned.ipa
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: AdSlayer-unsigned-ipa
+          path: AdSlayer-unsigned.ipa
