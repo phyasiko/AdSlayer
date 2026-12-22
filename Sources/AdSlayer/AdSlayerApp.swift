@@ -153,6 +153,7 @@ final class AppModel: ObservableObject {
         guard !scanning else { return }
         setCancelled(false)
         scanning = true
+        status = "scanning…"
         errorText = nil
         beginBackgroundWork()
         logs.removeAll()
@@ -163,7 +164,7 @@ final class AppModel: ObservableObject {
         logs.append("App Group = \(group)")
 
         guard let mcm = self.mcm else {
-            fail("worse_query symbols unavailable")
+            fail("worse_query symbols unavailable (\(MCM.initFailureReason ?? "unknown"))")
             return
         }
 
@@ -183,14 +184,17 @@ final class AppModel: ObservableObject {
                 self.postLog("parent mint returned \(parentHandle) but subtree unreadable; per-container mint")
                 mcm.release(handle: parentHandle)
             } else {
-                self.postLog("parent mint failed (\(parentHandle)); unescaped listing gave \(roots.count) containers")
+                self.postLog("parent mint failed (\(parentHandle): \(MCM.describe(parentHandle))); unescaped listing gave \(roots.count) containers")
             }
 
             let full = roots.map { base + "/" + $0 }
             self.postLog("containers found: \(full.count)")
             if full.isEmpty {
                 mcm.release()
-                self.fail("未发现任何 App 容器（沙盒逃逸未生效，父目录 mint = \(parentHandle)）")
+                let why = parentHandle >= 0
+                    ? "父目录已授权但无法列出子目录"
+                    : "父目录 mint = \(parentHandle)（\(MCM.describe(parentHandle))）"
+                self.fail("未发现任何 App 容器：\(why)")
                 return
             }
 
@@ -240,9 +244,8 @@ final class AppModel: ObservableObject {
                     if i == 0 {
                         self.postLog("mint class-7 token => \(h)")
                         if h < 0 {
-                            // 第一个容器就失败，说明 App Group entitlement 没配对或系统版本不匹配。
                             aborted = true
-                            self.fail("mint failed (\(h)). No escape active — check App Group entitlement / iOS version.")
+                            self.fail("mint failed (\(h): \(MCM.describe(h)))")
                             break
                         }
                     }
@@ -510,14 +513,15 @@ final class AppModel: ObservableObject {
 
     // MARK: - Lock record persistence (rollback survives app relaunch)
 
-    nonisolated private static var lockRecordsURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    nonisolated private static var lockRecordsURL: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return nil }
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base.appendingPathComponent("lock-records.json")
     }
 
     nonisolated private static func loadLockRecords() -> [LockRecord] {
-        guard let data = try? Data(contentsOf: lockRecordsURL) else { return [] }
+        guard let url = lockRecordsURL, let data = try? Data(contentsOf: url) else { return [] }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         return (try? dec.decode([LockRecord].self, from: data)) ?? []
@@ -526,8 +530,8 @@ final class AppModel: ObservableObject {
     private func saveLockRecords() {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
-        guard let data = try? enc.encode(lockRecords) else { return }
-        try? data.write(to: Self.lockRecordsURL, options: .atomic)
+        guard let url = Self.lockRecordsURL, let data = try? enc.encode(lockRecords) else { return }
+        try? data.write(to: url, options: .atomic)
     }
 }
 

@@ -33,6 +33,9 @@ public final class MCM: @unchecked Sendable {
     /// iOS 27+ default flags (alt_flags = false in upstream).
     public static let flagsDefault: UInt64 = 0x0000008000000000
 
+    /// 最近一次 init?() 失败的原因（打不开哪个库 / 缺哪个符号），供日志定位用。
+    nonisolated(unsafe) public static var initFailureReason: String?
+
     private typealias Ptr = UnsafeMutableRawPointer
 
     private let queryCreate: @convention(c) () -> Ptr?
@@ -41,7 +44,9 @@ public final class MCM: @unchecked Sendable {
     private let setPart: @convention(c) (Ptr, UInt64) -> Void
     private let setFlags: @convention(c) (Ptr, UInt64) -> Void
     private let getSingleResult: @convention(c) (Ptr) -> Ptr?
-    private let copySandboxToken: @convention(c) (Ptr) -> Ptr?
+    /// 返回 malloc 分配的 NUL 结尾 token 字符串，调用方必须 free()（不是 xpc 对象，
+    /// 误用 xpc_release 会在第一次成功 mint 时崩溃——以官方 worse_query.m 为准）。
+    private let copySandboxToken: @convention(c) (Ptr) -> UnsafeMutablePointer<CChar>?
     private let queryFree: @convention(c) (Ptr) -> Void
     private let xpcStringCreate: @convention(c) (UnsafePointer<CChar>) -> Ptr?
     private let xpcRelease: @convention(c) (Ptr) -> Void
@@ -58,37 +63,58 @@ public final class MCM: @unchecked Sendable {
         let sem = DispatchSemaphore(value: 0)
         let lock = NSLock()
         let q: Ptr
+        let gid: Ptr
         var result: Ptr? = nil
         var orphaned = false
 
-        init(_ q: Ptr) { self.q = q }
+        init(_ q: Ptr, gid: Ptr) { self.q = q; self.gid = gid }
     }
     /// 串行队列：同一 MCM 实例的 mint 不可并发（共享 App Group 的 Library/Caches 路径）。
     private let mintQueue = DispatchQueue(label: "com.adslayer.core.mcm.mint")
 
     public init?() {
-        guard let cm = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL),
-              let xpc = dlopen("/usr/lib/system/libxpc.dylib", RTLD_NOW),
-              let sys = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY) else { return nil }
+        // 私有符号在 libsystem_containermanager 里，只能 dlopen + dlsym；
+        // 公开符号（xpc_* / sandbox_extension_*）先查 RTLD_DEFAULT（进程里已加载），
+        // 找不到再回退到库路径——与官方 worse_query.m 的解析方式一致，少一个失败点。
+        guard let cm = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL) else {
+            Self.initFailureReason = "dlopen libsystem_containermanager failed"
+            return nil
+        }
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)   // RTLD_DEFAULT
+        var missing: [String] = []
 
-        func sym<T>(_ handle: UnsafeMutableRawPointer?, _ name: String, as: T.Type) -> T? {
-            guard let handle = handle, let p = dlsym(handle, name) else { return nil }
-            return unsafeBitCast(p, to: T.self)
+        func fromLib<T>(_ name: String, _ handle: UnsafeMutableRawPointer?, as type: T.Type) -> T? {
+            guard let p = dlsym(handle, name) else { missing.append(name); return nil }
+            return unsafeBitCast(p, to: type)
+        }
+        func fromProcess<T>(_ name: String, fallbackLib: String, as type: T.Type) -> T? {
+            if let p = dlsym(rtldDefault, name) {
+                return unsafeBitCast(p, to: type)
+            }
+            if let h = dlopen(fallbackLib, RTLD_NOW | RTLD_LOCAL), let p = dlsym(h, name) {
+                return unsafeBitCast(p, to: type)
+            }
+            missing.append(name)
+            return nil
         }
 
-        guard let f0 = sym(cm, "container_query_create", as: (@convention(c) () -> Ptr?).self),
-              let f1 = sym(cm, "container_query_set_class", as: (@convention(c) (Ptr, UInt64) -> Void).self),
-              let f2 = sym(cm, "container_query_set_group_identifiers", as: (@convention(c) (Ptr, Ptr) -> Void).self),
-              let f3 = sym(cm, "container_query_operation_set_part", as: (@convention(c) (Ptr, UInt64) -> Void).self),
-              let f4 = sym(cm, "container_query_operation_set_flags", as: (@convention(c) (Ptr, UInt64) -> Void).self),
-              let f5 = sym(cm, "container_query_get_single_result", as: (@convention(c) (Ptr) -> Ptr?).self),
-              let f6 = sym(cm, "container_copy_sandbox_token", as: (@convention(c) (Ptr) -> Ptr?).self),
-              let f7 = sym(cm, "container_query_free", as: (@convention(c) (Ptr) -> Void).self),
-              let xs = sym(xpc, "xpc_string_create", as: (@convention(c) (UnsafePointer<CChar>) -> Ptr?).self),
-              let xr = sym(xpc, "xpc_release", as: (@convention(c) (Ptr) -> Void).self),
-              let sc = sym(sys, "sandbox_extension_consume", as: (@convention(c) (UnsafePointer<CChar>) -> Int64).self),
-              let sr = sym(sys, "sandbox_extension_release", as: (@convention(c) (Int64) -> Void).self)
-        else { return nil }
+        guard let f0 = fromLib("container_query_create", cm, as: (@convention(c) () -> Ptr?).self),
+              let f1 = fromLib("container_query_set_class", cm, as: (@convention(c) (Ptr, UInt64) -> Void).self),
+              let f2 = fromLib("container_query_set_group_identifiers", cm, as: (@convention(c) (Ptr, Ptr) -> Void).self),
+              let f3 = fromLib("container_query_operation_set_part", cm, as: (@convention(c) (Ptr, UInt64) -> Void).self),
+              let f4 = fromLib("container_query_operation_set_flags", cm, as: (@convention(c) (Ptr, UInt64) -> Void).self),
+              let f5 = fromLib("container_query_get_single_result", cm, as: (@convention(c) (Ptr) -> Ptr?).self),
+              let f6 = fromLib("container_copy_sandbox_token", cm, as: (@convention(c) (Ptr) -> UnsafeMutablePointer<CChar>?).self),
+              let f7 = fromLib("container_query_free", cm, as: (@convention(c) (Ptr) -> Void).self),
+              let xs = fromProcess("xpc_string_create", fallbackLib: "/usr/lib/system/libxpc.dylib", as: (@convention(c) (UnsafePointer<CChar>) -> Ptr?).self),
+              let xr = fromProcess("xpc_release", fallbackLib: "/usr/lib/system/libxpc.dylib", as: (@convention(c) (Ptr) -> Void).self),
+              let sc = fromProcess("sandbox_extension_consume", fallbackLib: "/usr/lib/libSystem.B.dylib", as: (@convention(c) (UnsafePointer<CChar>) -> Int64).self),
+              let sr = fromProcess("sandbox_extension_release", fallbackLib: "/usr/lib/libSystem.B.dylib", as: (@convention(c) (Int64) -> Void).self)
+        else {
+            Self.initFailureReason = "missing symbols: " + missing.joined(separator: ", ")
+            return nil
+        }
+        Self.initFailureReason = nil
 
         queryCreate = f0; setClass = f1; setGroupIds = f2; setPart = f3; setFlags = f4
         getSingleResult = f5; copySandboxToken = f6; queryFree = f7
@@ -136,10 +162,29 @@ public final class MCM: @unchecked Sendable {
         return (value as? [String]) ?? []
     }
 
-    /// iOS 26.x 需要用 alt flags（0x0000000800000000）；iOS 27+ 用默认 flags。
-    static func flagsForCurrentOS() -> UInt64 {
+    /// 官方 worse_query 的 flag 选择规则：
+    ///   仅当目标路径在 Shared/AppGroup 下且系统为 iOS 26.x 时用 alt flags；
+    ///   访问 App 数据容器（/var/mobile/Containers/Data/Application/...）无论 26/27 都用默认 flags。
+    /// 本 App 扫的都是 App 数据容器，所以默认走 flagsDefault。
+    static func flags(forTarget path: String) -> UInt64 {
         if #available(iOS 27.0, *) { return flagsDefault }
-        return flagsIOS26
+        return path.contains("/var/mobile/Containers/Shared/AppGroup") ? flagsIOS26 : flagsDefault
+    }
+
+    /// 把 mint 的负返回值翻译成可读原因（日志 / 错误提示用）。
+    public static func describe(_ code: Int64) -> String {
+        switch code {
+        case -1: return "App Group 容器不可用（签名未包含该 App Group，或 entitlement 与代码不一致）"
+        case -2: return "App Group 标识字符串创建失败"
+        case -3: return "container_query_create 失败"
+        case -4: return "Library/Caches 软链创建失败"
+        case -5: return "containermanagerd 拒绝查询（目标不存在 / flags 不匹配）"
+        case -6: return "kernel 未签发 sandbox token"
+        case -7: return "sandbox_extension_consume 失败"
+        case -8: return "查询超时"
+        case -255: return "目标路径不存在或无法 lstat"
+        default: return "未知错误"
+        }
     }
 
     private static func groupRootURL(_ group: String) -> URL? {
@@ -157,14 +202,15 @@ public final class MCM: @unchecked Sendable {
         let caches = root.appendingPathComponent("Library/Caches")
         let fm = FileManager.default
         try? fm.removeItem(at: caches)
-        try? fm.createDirectory(at: caches, withIntermediateDirectories: false, attributes: nil)
+        // withIntermediateDirectories: 首次运行时 Library 可能还不存在。
+        try? fm.createDirectory(at: caches, withIntermediateDirectories: true, attributes: nil)
     }
 
     /// worse_query 主流程：换取对 `targetPath` 的沙盒扩展并消费。
     /// - Parameters:
     ///   - groupId: 自己签名里的 App Group（必需）
     ///   - targetPath: 想访问的目标绝对路径（如某 App 的容器目录）
-    ///   - altFlags: 传入 nil 按系统版本自动选择
+    ///   - altFlags: 传入 nil 时按「目标路径 + 系统版本」自动选择（对齐官方实现）
     /// - Returns: ≥0 为扩展句柄（保持有效直到 release）；负值为错误码（对齐上游）：
     ///   -255 目标不存在（lstat 失败）/ -1 App Group 不可用 / -2 group id 字符串创建失败 /
     ///   -3 query 创建失败 / -4 建软链失败 / -5 containermanagerd 拒绝查询 /
@@ -180,24 +226,38 @@ public final class MCM: @unchecked Sendable {
 
         guard let cachesPath = Self.groupCachesPath(groupId) else { return -1 }
 
-        let useAlt = altFlags ?? (Self.flagsForCurrentOS() == Self.flagsIOS26)
-        let flags = useAlt ? Self.flagsIOS26 : Self.flagsDefault
+        let flags: UInt64
+        if let alt = altFlags {
+            flags = alt ? Self.flagsIOS26 : Self.flagsDefault
+        } else {
+            flags = Self.flags(forTarget: targetPath)
+        }
 
         guard let q = queryCreate() else { return -3 }
         // q 的释放归属：正常路径在本函数结束时 queryFree；若 get_single_result 超时，
         // 由后台线程在它返回后释放（叫 orphaned），本函数不再触碰 q。
         var handedOffToWorker = false
-        defer { if !handedOffToWorker { queryFree(q) } }
+        var gidToRelease: Ptr?
+        defer {
+            // 先释放 query，再释放 group 标识 xpc 对象——query 不保证 retain 它。
+            if !handedOffToWorker {
+                queryFree(q)
+                if let g = gidToRelease { xpcRelease(g) }
+            }
+        }
 
         setClass(q, Self.classAppContainer)
         guard let gid = groupId.withCString({ xpcStringCreate($0) }) else { return -2 }
-        defer { xpcRelease(gid) }
+        gidToRelease = gid
         setGroupIds(q, gid)
         setPart(q, Self.partCaches)
         setFlags(q, flags)
 
         // —— 核心诡计：把自己的 Library/Caches 换成指向目标的符号链接 ——
         let fm = FileManager.default
+        // Library/Caches 的父目录必须存在，否则软链创建失败（新装 App 首次运行可能还没有）。
+        try? fm.createDirectory(atPath: (cachesPath as NSString).deletingLastPathComponent,
+                                withIntermediateDirectories: true, attributes: nil)
         try? fm.removeItem(atPath: cachesPath)
         guard (try? fm.createSymbolicLink(atPath: cachesPath, withDestinationPath: targetPath)) != nil else {
             // 软链没建成也要把 Caches 还原，避免把 App Group 搞坏（下次调用会失败）。
@@ -210,14 +270,18 @@ public final class MCM: @unchecked Sendable {
         // 目标 part 是软链时 get_single_result 可能阻塞，放到后台线程并设超时。
         // 每次 mint 使用独立的 QueryCall，迟到的结果不会污染下一次调用。
         // 后台线程在 get_single_result 返回后才释放 q（超时时由它负责，避免 UAF）。
-        let call = QueryCall(q)
+        let call = QueryCall(q, gid: gid)
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let r = getSingleResult(call.q)
             call.lock.lock()
             call.result = r
             let mine = call.orphaned
             call.lock.unlock()
-            if mine { queryFree(call.q) }
+            if mine {
+                // 超时后由后台线程负责释放（query 先于 gid）。
+                queryFree(call.q)
+                xpcRelease(call.gid)
+            }
             call.sem.signal()
         }
         if call.sem.wait(timeout: .now() + 8) == .timedOut {
@@ -235,10 +299,10 @@ public final class MCM: @unchecked Sendable {
         call.lock.unlock()
         guard let res = res else { return -5 }
 
-        guard let tokenPtr = copySandboxToken(res) else { return -6 }
-        defer { xpcRelease(tokenPtr) }   // upstream frees the token after consume
+        guard let token = copySandboxToken(res) else { return -6 }
+        defer { free(token) }   // malloc 字符串，必须 free（不是 xpc 对象）
 
-        let handle = consume(tokenPtr.assumingMemoryBound(to: CChar.self))
+        let handle = consume(token)
         guard handle >= 0 else { return -7 }
         handlesLock.lock()
         activeHandles.insert(handle)

@@ -103,6 +103,10 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 | -7 | `sandbox_extension_consume` 失败 |
 | -8 | 查询超时（8s） |
 
+> flag 选择与官方 `worse_query` 一致：只有目标路径在 `Shared/AppGroup` 下且系统为 iOS 26.x 时才用
+> `0x0000000800000000`（alt flags）；扫描的 App 数据容器一律用 `0x0000008000000000`。
+> App 内日志会用 `MCM.describe(code)` 显示上表对应的可读原因。
+
 ## 编译验证
 
 本仓库用 GitHub Actions macOS runner（`macos-26` + 自动切换 Xcode 26.x）实际编译验证，
