@@ -13,11 +13,9 @@ concurrency:
 
 jobs:
   build:
-    # macos-15 镜像预装 Xcode 26.0.1~26.3（含 iOS 26 SDK），默认 Xcode 是 16.4，
-    # 但下面 Select Xcode 步骤会切到最新的 Xcode 26.x。
-    # 之所以先用 macos-15 而不是 macos-26：上一次 macos-26 任务排队 13 分钟没分到机器；
-    # macos-15 的并发池更大、起跑更快，且 Xcode 26.x 与 iOS 26.5.1 目标一致。
-    runs-on: macos-15
+    # macos-26 (arm64)：默认 Xcode 26.6，自带 iOS 26.5 SDK（同 iOS 26.5.1 目标对齐）。
+    # macos-15 最高只有 Xcode 26.3 + iOS 26.2 SDK，版本落后且即将弃用（2027-11 停支持）。
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -28,14 +26,13 @@ jobs:
           set -euo pipefail
           echo "Installed Xcode:"
           ls -d /Applications/Xcode*.app || true
-          # Prefer the newest Xcode 26.x (iOS 26 SDK, matches the iOS 26.5.1 target);
-          # fall back to the runner default if none is installed.
+          # 在已安装的 Xcode 里挑最新 26.x（要求含 iOS 26 SDK）；找不回去用 runner 默认。
           CHOSEN="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
           if [ -n "$CHOSEN" ] && [ -d "$CHOSEN" ]; then
             echo "Selecting $CHOSEN"
             sudo xcode-select -s "$CHOSEN/Contents/Developer"
           else
-            echo "No Xcode 26 found, using runner default"
+            echo "No Xcode 26 found, keeping runner default"
           fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
@@ -49,21 +46,35 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            -parallelizeTargets YES \
+            -quiet \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS="" \
             DEVELOPMENT_TEAM="" \
-            ASSETCATALOG_COMPILER_OPTIMIZATION=space \
-            build | tee build.log
+            build 2>&1 | tee build.log
 
-      - name: Package IPA
+      - name: Verify app bundle
         run: |
           set -euo pipefail
           APP="build/Build/Products/Release-iphoneos/AdSlayer.app"
           test -d "$APP"
           test -f "$APP/AdSlayer"
+          test -x "$APP/AdSlayer"
           test -d "$APP/Frameworks/AdSlayerCore.framework"
+          # Swift 5 运行时需要 App 内嵌 libswiftCore.dylib 才能在真机启动
+          ls "$APP/Frameworks/" | grep -q 'libswift'
+          lipo -info "$APP/AdSlayer"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
+          echo "digest:"
+          shasum -a 256 "$APP/AdSlayer"
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/AdSlayer.app"
           rm -rf Payload AdSlayer-unsigned.ipa
           mkdir Payload
           cp -R "$APP" Payload/
@@ -71,10 +82,10 @@ jobs:
           rm -rf Payload/AdSlayer.app/_CodeSignature Payload/AdSlayer.app/embedded.mobileprovision
           # ditto 保留框架里的符号链接（framework Versions/Current 等），zip -r 会破坏它们。
           ditto -c -k --sequesterRsrc --keepParent Payload AdSlayer-unsigned.ipa
-          ls -lh AdSlayer-unsigned.ipa
-          lipo -info Payload/AdSlayer.app/AdSlayer
+          ls -lb AdSlayer-unsigned.ipa
+          shasum -a 256 AdSlayer-unsigned.ipa
           plutil -lint Payload/AdSlayer.app/Info.plist
-          ls -l Payload/AdSlayer.app/Frameworks/AdSlayerCore.framework
+          du -sh Payload/AdSlayer.app
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4

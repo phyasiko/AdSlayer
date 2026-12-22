@@ -31,10 +31,11 @@ scripts/
 ## 构建
 
 GitHub Actions：**仅手动触发**（`workflow_dispatch`，不监听 push）跑 `.github/workflows/build-ipa.yml`。
-runner 为 `macos-15`（镜像预装 Xcode 26.0.1–26.3，默认 16.4；workflow 会 `xcode-select` 切到
-最新的 Xcode 26.x 以获得 iOS 26 SDK，与目标设备 iOS 26.5.1 对齐；用它是为了避开 `macos-26` 排队）。
+runner 为 `macos-26`（arm64，默认 Xcode 26.6，自带 iOS 26.5 SDK，与目标设备 iOS 26.5.1 对齐；
+`macos-15` 最高只有 Xcode 26.3 + iOS 26.2 SDK 且 2027-11 停支持，故不再使用）。
 workflow 会自动挑选已安装的最高 Xcode 26.x，
 构建时关闭签名并清空 entitlements（`CODE_SIGN_ENTITLEMENTS=""`，避免占位 App Group 干扰构建），
+构建后校验 App 包（可执行位、内嵌 `libswift*` 运行时、`CFBundleIdentifier`、`MinimumOSVersion`、主程序 SHA-256），
 用 `ditto` 打包保留 framework 符号链接，产物为未签名 `AdSlayer-unsigned.ipa`
 （artifact `AdSlayer-unsigned-ipa`，保留 14 天）；失败时额外上传 `build.log`。本地构建：
 
@@ -105,5 +106,5 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 
 ## 编译验证
 
-本仓库用 GitHub Actions macOS runner（`macos-15` + 自动切换 Xcode 26.x）实际编译验证，
+本仓库用 GitHub Actions macOS runner（`macos-26` + 自动切换 Xcode 26.x）实际编译验证，
 产物为未签名 IPA，需自行签名（签名时须保留 App Group entitlement）。
