@@ -151,6 +151,15 @@ if 'PathLeak.children' not in app_text:
     spec_fail.append('AdSlayerApp.swift: missing PathLeak enumeration fallback (parent-dir mint is not allowed on iOS 26)')
 if 'mintAccessHandles' not in app_text:
     spec_fail.append('AdSlayerApp.swift: lock/rollback must re-mint sandbox extensions')
+
+# 进度/日志可见性：pathleak 阶段必须上报进度并打心跳日志，否则 UI 停在 0/0 看起来像卡死。
+leak = open(os.path.join(SRC, 'AdSlayerCore', 'PathLeak.swift'), encoding='utf-8').read()
+if 'onProgress' not in leak:
+    spec_fail.append('PathLeak.swift: children() must expose onProgress so the slow inode walk is visible')
+if 'onProgress:' not in app_text or 'pathleak: 找到第' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: pathleak step must wire onProgress and log discovered containers')
+if 'postStatus' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: scan phase status (postStatus) missing')
 if not os.path.exists(os.path.join(SRC, 'AdSlayerCore', 'PathLeak.swift')):
     spec_fail.append('AdSlayerCore/PathLeak.swift missing')
 

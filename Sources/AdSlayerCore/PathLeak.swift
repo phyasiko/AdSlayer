@@ -31,8 +31,17 @@ public enum PathLeak {
     /// Direct children of `dir`, e.g.
     /// `["/var/mobile/Containers/Data/Application/<UUID>", ...]`.
     /// Paths are returned without the `/private` prefix (upstream behaviour).
+    ///
+    /// - Parameters:
+    ///   - isCancelled: polled every 64K inodes so a scan can be aborted.
+    ///   - onProgress: called on the scanning thread every 64K inodes and on
+    ///     every newly discovered container, with (scanned, limit, foundCount).
+    ///     The caller is responsible for hopping to the main thread before
+    ///     touching UI state. This exists so a long inode walk is not a silent
+    ///     black box — without it the UI sits at 0/0 and looks hung.
     public static func children(of dir: String, maxInode: UInt64? = nil,
-                                isCancelled: (() -> Bool)? = nil) -> [String] {
+                                isCancelled: (() -> Bool)? = nil,
+                                onProgress: ((_ scanned: UInt64, _ limit: UInt64, _ found: Int) -> Void)? = nil) -> [String] {
         var canonicalDir = dir
         while canonicalDir.count > 1 && canonicalDir.hasSuffix("/") { canonicalDir.removeLast() }
         if canonicalDir.hasPrefix("/private/var/") {
@@ -68,13 +77,25 @@ public enum PathLeak {
         var found: [String] = []
         var seen = Set<String>()
         var inode: UInt64 = 1
+        // 上报节流：inode 步进 + 发现新容器都可达，避免每次都回调刷屏。
+        var lastReportInode: UInt64 = 0
+        let reportEvery: UInt64 = 65_536
         while inode <= limit {
             let n: Int = withUnsafePointer(to: &sfs.f_fsid) { fsidPtr in
                 getPath(buf, pathMax, UnsafeRawPointer(fsidPtr), inode)
             }
             inode &+= 1
-            if (inode & 0xFFFF) == 0, isCancelled?() == true { break }
-            guard n > 0 else { continue }
+            if (inode & 0xFFFF) == 0 {
+                if isCancelled?() == true { break }
+            }
+            guard n > 0 else {
+                // 空 inode 也要定期上报，否则读数会长时间停在旧值。
+                if inode - lastReportInode >= reportEvery {
+                    lastReportInode = inode
+                    onProgress?(inode, limit, found.count)
+                }
+                continue
+            }
 
             var p = String(cString: buf)
             if p.hasPrefix("/private/var/") { p.removeFirst("/private".count) }
@@ -85,8 +106,15 @@ public enum PathLeak {
             guard !child.isEmpty, !child.contains("/") else { continue }
 
             let full = canonicalDir + "/" + child
-            if seen.insert(full).inserted { found.append(full) }
+            if seen.insert(full).inserted {
+                found.append(full)
+                // 每发现一个容器立即上报——这是用户最关心的"有进展"信号。
+                onProgress?(inode, limit, found.count)
+                lastReportInode = inode
+            }
         }
+        // 收尾上报一次，确保进度条走到终点（即便 limit 正好被跳过）。
+        onProgress?(min(inode, limit), limit, found.count)
         return found
     }
 

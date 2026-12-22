@@ -97,7 +97,8 @@ struct ScanView: View {
                         Text("暂无日志").foregroundStyle(.secondary).font(.caption)
                     } else {
                         ForEach(Array(model.logs.suffix(30).enumerated()), id: \.offset) { _, l in
-                            Text(l).font(.caption2).foregroundStyle(.secondary)
+                            Text(l).font(.caption)
+                                .foregroundStyle(l.hasPrefix("ERROR") || l.hasPrefix("pathleak") ? .primary : .secondary)
                         }
                     }
                 }

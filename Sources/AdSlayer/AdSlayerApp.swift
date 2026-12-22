@@ -196,12 +196,35 @@ final class AppModel: ObservableObject {
 
             // ② 父目录列表拿不到时，用 fsgetpath 反查容器路径（与官方 pathleak 同算法）。
             if full.isEmpty {
-                self.postLog("enumerating containers via pathleak (fsgetpath)…")
-                full = PathLeak.children(of: base, isCancelled: { [weak self] in self?.isCancelled() ?? true })
-                self.postLog("pathleak found \(full.count) containers")
+                self.postLog("正在枚举容器路径（pathleak）——这一步较慢，进度会持续刷新，请稍候…")
+                self.postStatus("正在定位容器（可能需要几十秒）…")
+                // 日志节流：发现新容器 或 每检查 1,000,000 个 inode 才打一条，
+                // 避免高频 dispatch 到主线程刷屏。回调在后台线程同步执行，
+                // 下面两个局部变量只被该线程顺序访问，无数据竞争。
+                var lastHeartbeatInode: UInt64 = 0
+                var lastFoundCount = 0
+                full = PathLeak.children(
+                    of: base,
+                    isCancelled: { [weak self] in self?.isCancelled() ?? true },
+                    onProgress: { [weak self] scanned, limit, found in
+                        guard let self = self else { return }
+                        // 用 inode 扫描进度驱动进度条：这一步耗时最长，让用户看到它在动。
+                        self.postProgress(Int(min(scanned, limit)), Int(limit),
+                                          "正在定位容器，已找到 \(found) 个")
+                        if found > lastFoundCount {
+                            lastFoundCount = found
+                            lastHeartbeatInode = scanned
+                            self.postLog("pathleak: 找到第 \(found) 个容器")
+                        } else if scanned >= lastHeartbeatInode + 1_000_000 {
+                            lastHeartbeatInode = scanned
+                            self.postLog("pathleak: 已检查 \(scanned)/\(limit) 个 inode，暂未发现更多容器")
+                        }
+                    }
+                )
+                self.postLog("pathleak 完成：找到 \(full.count) 个容器")
             }
 
-            self.postLog("containers found: \(full.count)")
+            self.postLog("容器总数：\(full.count)")
             if full.isEmpty {
                 mcm.release()
                 let why = parentHandle >= 0
@@ -212,6 +235,7 @@ final class AppModel: ObservableObject {
             }
             // 不可变快照：下面的并发闭包只读这个 let，避免捕获可变 var。
             let containers = full
+            self.postStatus("扫描 \(containers.count) 个容器…")
             self.postProgress(0, containers.count, "")
 
             let scanner = Scanner()
@@ -346,6 +370,12 @@ final class AppModel: ObservableObject {
     nonisolated private func postProgress(_ done: Int, _ total: Int, _ current: String) {
         DispatchQueue.main.async { @MainActor [weak self] in
             self?.progress = (done, total, current)
+        }
+    }
+
+    nonisolated private func postStatus(_ text: String) {
+        DispatchQueue.main.async { @MainActor [weak self] in
+            self?.status = text
         }
     }
 
