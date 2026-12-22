@@ -72,6 +72,16 @@ jobs:
           cp -R "$APP" Payload/
           # 去掉未签名构建可能残留的签名目录/描述文件，方便签名工具重签。
           rm -rf Payload/AdSlayer.app/_CodeSignature Payload/AdSlayer.app/embedded.mobileprovision
+          # 防回归：主程序依赖必须是系统路径或 @rpath（由 @executable_path/Frameworks 解析）。
+          # 若出现 /Library/Frameworks/... 这类开发机绝对路径，设备上 dyld 找不到库会直接闪退。
+          BIN="Payload/AdSlayer.app/$(basename "$APP" .app)"
+          otool -L "$BIN"
+          BAD="$(otool -L "$BIN" | awk 'NR>1 {print $1}' | grep -Ev '^(/System/|/usr/lib/|@rpath/|@executable_path/|@loader_path/)' || true)"
+          if [ -n "$BAD" ]; then
+            echo "package error: unresolvable dylib dependency:"
+            echo "$BAD"
+            exit 1
+          fi
           # ditto 保留框架里的符号链接（framework Versions/Current 等），zip -r 会破坏它们。
           ditto -c -k --sequesterRsrc --keepParent Payload AdSlayer-unsigned.ipa
           ls -lb AdSlayer-unsigned.ipa
