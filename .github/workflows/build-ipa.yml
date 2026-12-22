@@ -13,33 +13,24 @@ concurrency:
 
 jobs:
   build:
-    # macos-26 runner 自带 Xcode 26.x（iOS 26 SDK），与目标设备 iOS 26.5.1 对齐；
-    # macos-15 默认仍是 Xcode 16.4（iOS 18 SDK），已被 GitHub 标记为即将下线。
-    runs-on: macos-26
+    # macos-15 镜像预装 Xcode 26.0.1~26.3（含 iOS 26 SDK），默认 Xcode 是 16.4，
+    # 但下面 Select Xcode 步骤会切到最新的 Xcode 26.x。
+    # 之所以先用 macos-15 而不是 macos-26：上一次 macos-26 任务排队 13 分钟没分到机器；
+    # macos-15 的并发池更大、起跑更快，且 Xcode 26.x 与 iOS 26.5.1 目标一致。
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26
+      - name: Select Xcode
         run: |
           set -euo pipefail
           echo "Installed Xcode:"
           ls -d /Applications/Xcode*.app || true
-          CHOSEN="$(python3 - <<'PY'
-          import glob, re
-          candidates = []
-          for p in glob.glob('/Applications/Xcode_*.app'):
-              m = re.search(r'Xcode_(\d+(?:\.\d+)*)\.app$', p)
-              if not m:
-                  continue
-              v = tuple(int(x) for x in m.group(1).split('.'))
-              if v and v[0] == 26:
-                  candidates.append((v, p))
-          candidates.sort()
-          print(candidates[-1][1] if candidates else '')
-          PY
-          )"
+          # Prefer the newest Xcode 26.x (iOS 26 SDK, matches the iOS 26.5.1 target);
+          # fall back to the runner default if none is installed.
+          CHOSEN="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
           if [ -n "$CHOSEN" ] && [ -d "$CHOSEN" ]; then
             echo "Selecting $CHOSEN"
             sudo xcode-select -s "$CHOSEN/Contents/Developer"
