@@ -301,7 +301,7 @@ public final class Locker: @unchecked Sendable {
     ]
 
     public static func isForbiddenSystemPath(_ path: String) -> Bool {
-        let p = Self.canonical(path)
+        let p = WhitelistStore.canonical(path)
         return forbiddenSystemPrefixes.contains { p == $0 || p.hasPrefix($0 + "/") }
     }
 
