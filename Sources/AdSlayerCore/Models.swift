@@ -49,7 +49,7 @@ public struct ScanReport: Codable, Sendable {
     public var device: String
     public var osVersion: String
     public var escape: String          // "worse_query" | "none"
-    public var scanMode: String        // "fast" | "deep"
+    public var scanMode: String        // "fast" | "deep" | "max"
     public var appsScanned: Int
     public var candidates: [Candidate]
 

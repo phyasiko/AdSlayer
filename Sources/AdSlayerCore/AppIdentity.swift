@@ -83,6 +83,10 @@ public struct AppIdentityMap: Sendable {
     public func bundleId(forContainer root: String) -> String? {
         let key = IdentityPath.normalize(root)
         if let b = containerToBundle[key], !b.isEmpty { return b }
+        // Callers may pass a child path inside the container; match the container prefix.
+        for (container, bid) in containerToBundle where key.hasPrefix(container + "/") {
+            if !bid.isEmpty { return bid }
+        }
         return nil
     }
 
@@ -177,10 +181,91 @@ public enum AppIdentityLookup {
         "org.telegram.Telegram-iOS": "Telegram",
         "com.openai.chat": "ChatGPT",
         "com.smzdm.client.ios": "什么值得买",
+        // Erosion-CN knownAppNames 其余条目
+        "com.tencent.tmgp.pubgmhd": "和平精英",
+        "com.miHoYo.GenshinImpact": "原神 (国际服)",
+        "com.chucklefish.stardewvalley": "星露谷物语",
+        "com.and.games505.TerrariaPaid": "泰拉瑞亚",
+        "com.popcap.ios.PvZ2": "植物大战僵尸 2",
+        "com.SoulGame.SoulKnight": "元气骑士",
+        "com.locojoy.balatro": "小丑牌 (Balatro)",
+        // 国际常用 App（GitHub 等）
+        "com.github.stormbreaker.prod": "GitHub",
+        "com.github.PasswordManager": "GitHub",
+        "com.burbn.instagram": "Instagram",
+        "com.atebits.Tweetie2": "X (Twitter)",
+        "com.google.ios.youtube": "YouTube",
+        "com.google.ios.maps": "Google 地图",
+        "com.google.ios.chrome": "Chrome",
+        "com.google.Gmail": "Gmail",
+        "com.google.Drive": "Google 云端硬盘",
+        "com.google.ios.gemini": "Gemini",
+        "com.spotify.client": "Spotify",
+        "com.netflix.Netflix": "Netflix",
+        "com.apple.mobilesafari": "Safari 浏览器",
+        "com.apple.Passbook": "钱包",
+        "com.apple.DocumentsApp": "文件",
+        "com.apple.journal": "手记",
+        "com.apple.Bridge": "Watch",
+        "com.apple.measure": "测距仪",
+        "com.apple.compass": "指南针",
+        "com.apple.Magnifier": "放大器",
+        "com.apple.HearingApp": "听觉",
+        "com.apple.siri": "Siri",
+        // Apple 自带（补充）
+        "com.apple.Pages": "Pages 文稿",
+        "com.apple.Numbers": "Numbers 表格",
+        "com.apple.Keynote": "Keynote 讲演",
+        "com.apple.iMovie": "iMovie 剪辑",
+        "com.apple.garageband": "库乐队",
+        "com.apple.clips": "可立拍",
+        "com.apple.MobileStore": "iTunes Store",
+        "com.apple.ios.StoreKitUIService": "App Store",
+        "com.apple.mobilegarageband": "库乐队",
+        "com.apple.MusicUIService": "Apple 音乐",
     ]
 
     public static func builtInDisplayName(_ bundleId: String) -> String? {
         builtInNames[bundleId]
+    }
+
+    /// 常见「名字没解析出来」时的猜测：按 bundleId 的前缀/片段给出可读名，
+    /// 只用于展示（例如 CoreStore 未命中时），绝不用于锁定判定。
+    public static func nickname(for bundleId: String) -> String? {
+        let b = bundleId.lowercased()
+        let rules: [(String, String)] = [
+            ("com.github.", "GitHub"),
+            ("com.tencent.", "腾讯"),
+            ("com.alibaba.", "阿里"),
+            ("com.taobao.", "淘宝"),
+            ("com.alipay.", "支付宝"),
+            ("com.jingdong.", "京东"),
+            ("com.360buy.", "京东"),
+            ("com.meituan.", "美团"),
+            ("com.dianping.", "大众点评"),
+            ("com.xingin.", "小红书"),
+            ("com.ss.iphone.", "抖音"),
+            ("com.bytedance.", "字节跳动"),
+            ("com.baidu.", "百度"),
+            ("com.sina.", "新浪"),
+            ("com.netease.", "网易"),
+            ("com.google.", "Google"),
+            ("com.apple.", "Apple"),
+            ("com.microsoft.", "Microsoft"),
+            ("com.facebook.", "Meta"),
+            ("com.meta.", "Meta"),
+            ("com.amazon.", "Amazon"),
+            ("com.spotify.", "Spotify"),
+            ("org.telegram.", "Telegram"),
+            ("com.openai.", "ChatGPT"),
+            ("com.anthropic.", "Claude"),
+            ("com.tencent.xin", "微信"),
+            ("com.tencent.mqq", "QQ"),
+        ]
+        for (prefix, name) in rules where b.hasPrefix(prefix) || b.contains("." + prefix) {
+            return name
+        }
+        return nil
     }
 
     nonisolated(unsafe) private static var proxyClass: AnyClass?
@@ -238,6 +323,11 @@ public enum CSStoreIndex {
                pluginSize: 0x120, pluginBundleID: 0x04, pluginContainer: 0x58),
         Layout(label: "27.2d", bundleSize: 0x25c, bundleID: 0x10, container: 0x6c, name: 0x70, displayName: 0x78,
                pluginSize: 0x120, pluginBundleID: 0x00, pluginContainer: 0x58),
+        // 27.2 之后新增 8 字节字段（bundleID 后移）的两种常见排布
+        Layout(label: "27.2e", bundleSize: 0x25c, bundleID: 0x14, container: 0x70, name: 0x74, displayName: 0x7c,
+               pluginSize: 0x120, pluginBundleID: 0x08, pluginContainer: 0x5c),
+        Layout(label: "27.2f", bundleSize: 0x25c, bundleID: 0x08, container: 0x68, name: 0x6c, displayName: 0x74,
+               pluginSize: 0x120, pluginBundleID: 0x00, pluginContainer: 0x54),
     ]
 
     private static let maxStringID: UInt32 = 0x0100_0000
@@ -330,6 +420,7 @@ public enum CSStoreIndex {
         var bestBundleNames: [String: String] = [:]
         var bestLayout = "none"
         var bestTotal = 0
+        var bestNames = 0
 
         let maxRecordSize = 0x25c
 
@@ -425,8 +516,12 @@ public enum CSStoreIndex {
                 }
             }
 
+            // 名字数量也算命中质量：同一个 total 下，名字更多的布局（bundleID 偏移正确）胜出。
             let total = appMap.count + pluginMap.count
-            if total > bestTotal || (total == bestTotal && total > 0 && disp.count > bestDisplay.count) {
+            let nameCount = Set(disp.keys).union(bnames.keys).count
+            let quality = total * 1_000_000 + nameCount
+            let bestQuality = bestTotal * 1_000_000 + bestNames
+            if quality > bestQuality { bestNames = nameCount
                 bestTotal = total
                 bestContainers = appMap
                 bestPlugins = pluginMap
@@ -596,32 +691,37 @@ public enum AppIdentityLoader {
             return AppIdentityMap(source: "none", diagnostics: d)
         }
 
-        let candidates = CSStoreLocator.findLatest()
+        var candidates = CSStoreLocator.findLatest()
+        if candidates.isEmpty {
+            // Fallback: directly list the InternalDaemon container caches via a sandbox
+            // extension (iOS 26/27 InternalDaemon children are reachable), avoiding the
+            // inode walk when fsgetpath is restricted.
+            candidates = directStoreCandidates(mcm: mcm, groupId: groupId)
+        }
         guard let storePath = candidates.first else {
             let d = "未找到 LaunchServices csstore（回退 xattr）"
             log?("应用身份：\(d)")
             return AppIdentityMap(source: "none", diagnostics: d)
         }
 
-        let containersDir = (storePath as NSString).deletingLastPathComponent
-        let libraryDir = (containersDir as NSString).deletingLastPathComponent
-        let containerRoot = libraryDir.hasSuffix("/Library") ? (libraryDir as NSString).deletingLastPathComponent : containersDir
-        let varHost = IdentityPath.normalize(containerRoot)
-        // Try the Caches directory first (that is the part worse_query grants),
-        // then the container root and the file itself.
-        var targets: [String] = [containersDir]
-        if !varHost.isEmpty { targets.append(varHost) }
-        if !storePath.isEmpty { targets.append(storePath) }
-
+        // Try every located store: grant the Caches dir first (that is the part
+        // worse_query grants), then the container root and the file itself.
         var parsed: (containers: [String: String], displayNames: [String: String], layout: String, diagnostics: String)?
-        for target in targets {
-            let handle = mcm.mint(groupId: groupId, targetPath: target)
-            if handle >= 0 {
-                let data = try? Data(contentsOf: URL(fileURLWithPath: storePath))
-                mcm.release(handle: handle)
-                if let data = data, let p = CSStoreIndex.parse(data) {
-                    parsed = p
-                    break
+        var readPath = storePath
+        outer: for candidate in candidates {
+            let dirs = [(candidate as NSString).deletingLastPathComponent,
+                        ((candidate as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent,
+                        candidate]
+            for target in dirs where !target.isEmpty {
+                let handle = mcm.mint(groupId: groupId, targetPath: target)
+                if handle >= 0 {
+                    let data = try? Data(contentsOf: URL(fileURLWithPath: candidate))
+                    mcm.release(handle: handle)
+                    if let data = data, let p = CSStoreIndex.parse(data) {
+                        parsed = p
+                        readPath = candidate
+                        break outer
+                    }
                 }
             }
         }
@@ -633,24 +733,107 @@ public enum AppIdentityLoader {
         }
 
         // Enrich display names: LaunchServices localizedName first, then
-        // CSStore names, then built-in table.
+        // CSStore names, then built-in table, then bundle-id nickname guess.
         var names: [String: String] = [:]
         let uniqueBundleIDs = Set(result.containers.values)
-        for bid in uniqueBundleIDs {
+        let candidateIDs = Set(uniqueBundleIDs).union(result.displayNames.keys)
+        for bid in candidateIDs {
             if let n = AppIdentityLookup.launchServicesName(for: bid), !n.isEmpty {
                 names[bid] = n
             } else if let n = result.displayNames[bid], !n.isEmpty {
                 names[bid] = n
             } else if let n = AppIdentityLookup.builtInDisplayName(bid) {
                 names[bid] = n
+            } else if let n = AppIdentityLookup.nickname(for: bid) {
+                names[bid] = n
             }
         }
+        // CSStore 里出现的应用名（即使该 App 没有数据容器）也保留，供分组/检索使用。
+        for (bid, n) in result.displayNames where names[bid] == nil && !n.isEmpty {
+            names[bid] = n
+        }
         let ms = Int(Date().timeIntervalSince(started) * 1000)
-        let diag = "\(result.diagnostics)，耗时 \(ms)ms"
+        let diag = "\(result.diagnostics)，耗时 \(ms)ms（\((readPath as NSString).lastPathComponent)）"
         log?("应用身份：CSStore(\(result.layout)) \(diag)")
         return AppIdentityMap(containerToBundle: result.containers,
                               displayNames: names,
                               source: "CSStore \(result.layout)",
                               diagnostics: diag)
+    }
+
+    /// Read app identity (bundle id + display name) from a container that the caller
+    /// has already given us sandbox access to (an active access token). Used during
+    /// the scan, while each container is still authorized, to fill identities the
+    /// CSStore / xattr fallback could not resolve.
+    /// - Parameters:
+    ///   - containerRoot: e.g. `/private/var/mobile/Containers/Data/Application/<UUID>`
+    ///   - preferName: Current best display name; returned unchanged if nothing better.
+    public static func probeContainer(_ containerRoot: String,
+                                      preferName: String? = nil) -> (bundleId: String?, name: String?) {
+        var bid: String? = Locate.bundleIdFromFilenames(container: containerRoot)
+        var name: String? = nil
+        if let dict = readContainerMetadata(containerRoot) {
+            if bid == nil, let b = dict["MCMMetadataIdentifier"] as? String, looksLikeBundleIdString(b) {
+                bid = b
+            }
+            if let data = dict["MCMMetadataInfoPlist"] as? Data,
+               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+               let info = plist as? [String: Any] {
+                let n = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String)
+                let trimmed = n?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let t = trimmed, !t.isEmpty { name = t }
+            }
+        }
+        if name == nil, let b = bid {
+            name = AppIdentityLookup.launchServicesName(for: b)
+                ?? AppIdentityLookup.builtInDisplayName(b)
+                ?? AppIdentityLookup.nickname(for: b)
+        }
+        if let pref = preferName, !pref.isEmpty, name == nil { name = pref }
+        return (bid, name)
+    }
+
+    private static func looksLikeBundleIdString(_ s: String) -> Bool {
+        guard s.count >= 3, s.count <= 200, s.contains("."), !s.hasPrefix(".") else { return false }
+        for c in s.unicodeScalars {
+            let ok = (c.value >= 48 && c.value <= 57) || (c.value >= 65 && c.value <= 90)
+                || (c.value >= 97 && c.value <= 122) || c.value == 46 || c.value == 45 || c.value == 95
+            if !ok { return false }
+        }
+        return true
+    }
+
+    private static func readContainerMetadata(_ containerRoot: String) -> [String: Any]? {
+        for name in [".com.apple.mobile_container_manager.metadata.plist",
+                     "com.apple.mobile_container_manager.metadata.plist"] {
+            let path = (containerRoot as NSString).appendingPathComponent(name)
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+               let dict = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] {
+                return dict
+            }
+        }
+        return nil
+    }
+
+    /// Directly enumerate InternalDaemon container caches for LaunchServices csstore files.
+    /// Sorted newest-mtime first. Returns `/var/...` normalized paths.
+    static func directStoreCandidates(mcm: MCM, groupId: String) -> [String] {
+        let base = "/private/var/mobile/Containers/Data/InternalDaemon"
+        let handle = mcm.mint(groupId: groupId, targetPath: base)
+        guard handle >= 0 else { return [] }
+        defer { mcm.release(handle: handle) }
+        let fm = FileManager.default
+        guard let uuids = try? fm.contentsOfDirectory(atPath: base) else { return [] }
+        var found: [(String, Date)] = []
+        for u in uuids {
+            let caches = base + "/" + u + "/Library/Caches"
+            guard let names = try? fm.contentsOfDirectory(atPath: caches) else { continue }
+            for n in names where n.hasPrefix("com.apple.LaunchServices-") && n.hasSuffix(".csstore") {
+                let full = caches + "/" + n
+                let date = (try? fm.attributesOfItem(atPath: full)[.modificationDate] as? Date) ?? Date.distantPast
+                found.append((full, date))
+            }
+        }
+        return found.sorted { $0.1 > $1.1 }.map { IdentityPath.normalize($0.0) }
     }
 }

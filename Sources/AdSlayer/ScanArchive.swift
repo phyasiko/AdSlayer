@@ -22,7 +22,13 @@ struct ScanArchiveItem: Identifiable, Equatable, Sendable {
     var id: String { fileURL.lastPathComponent }
     var fileName: String { fileURL.lastPathComponent }
     var timeText: String { ScanArchive.displayFormatter.string(from: savedAt) }
-    var modeText: String { scanMode == "deep" ? "深度扫描" : "快速扫描" }
+    var modeText: String {
+        switch scanMode {
+        case "max": return "极致扫描"
+        case "deep": return "深度扫描"
+        default: return "快速扫描"
+        }
+    }
 }
 
 enum ScanArchive {

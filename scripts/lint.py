@@ -292,7 +292,8 @@ for needle, desc in [
     ('struct SettingsView: View', 'settings sheet'),
     ('struct SessionLogSection: View', 'session-packed log section in settings'),
     ('struct ReportHistorySection: View', 'settings must present persistent scan-report history'),
-    ('Stepper(value: $model.maxReportHistory', 'configurable scan-report retention count'),
+    ('model.maxReportHistory = max(1, model.maxReportHistory - 1)', 'configurable scan-report retention count (minus on the left)'),
+    ('model.maxReportHistory = min(50, model.maxReportHistory + 1)', 'configurable scan-report retention count (plus on the right)'),
     ('model.deleteLogSession(session)', 'individual log file deletion'),
     ('model.deleteReportHistory(item)', 'individual scan report deletion'),
     ('model.deleteAllLogSessions()', 'delete all log files with confirmation'),
@@ -390,8 +391,9 @@ if os.path.exists(pbx_path):
     for src_name in ('PathLeak.swift', 'RespringView.swift', 'LogArchive.swift', 'ScanArchive.swift'):
         if src_name not in pbx_text:
             spec_fail.append('project.pbxproj: %s not in project (re-run scripts/gen_project.py)' % src_name)
-    if pbx_text.count('MARKETING_VERSION = 0.2.0;') != 4 or pbx_text.count('CURRENT_PROJECT_VERSION = 1;') != 4:
-        spec_fail.append('project.pbxproj: all 4 configurations must be 0.2.0 / 1 (re-run scripts/gen_project.py)')
+    expected_ver = '0.2.1'
+    if pbx_text.count('MARKETING_VERSION = ' + expected_ver + ';') != 4 or pbx_text.count('CURRENT_PROJECT_VERSION = 1;') != 4:
+        spec_fail.append('project.pbxproj: all 4 configurations must be ' + expected_ver + ' / 1 (re-run scripts/gen_project.py)')
 
 wf_path = os.path.join(ROOT, '.github', 'workflows', 'build-ipa.yml')
 if os.path.exists(wf_path):

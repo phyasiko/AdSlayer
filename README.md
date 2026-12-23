@@ -155,7 +155,7 @@ CSStore / `LSApplicationProxy` 提供的本地化名称，再退到内置中文�
 - 每页各自 `NavigationStack` + `List(.insetGrouped)`（Erosion `ContentView` / `TweaksView` 结构）：
   首页 `HeaderLabel("日志", symbol: "apple.terminal")` 分区里是 `LogWindow` 套用 Erosion 的
   `TerminalPlatter`（250 高、`Color(.quaternarySystemFill)`、`terminalRad` 圆角终端底板），
-  footer 为日志下方灰色小字状态行（`v0.2.0 · iOS … (iPhone18,4) · 状态`，**不单独成框**）；
+  footer 为日志下方灰色小字状态行（`v0.2.1 · iOS … (iPhone18,4) · 状态`，**不单独成框**）；
   `HeaderLabel("操作", symbol: "gear")` 分区为原生 List 行按钮（开始/重新扫描、注销设备）——
   **已去掉首页「查看结果（N 项）」按钮**，结果通过底部「结果」标签页进入。
   设置入口是首页 toolbar 右上角齿轮 → `.sheet` 的 `SettingsView`（Erosion `SettingsView` 的
@@ -165,8 +165,19 @@ CSStore / `LSApplicationProxy` 提供的本地化名称，再退到内置中文�
   （`App/UI/Interactions/ToolbarLabel.swift`）；已移除自定义 `eros*` 配色与自定义字号体系，
   全部回到系统 List / Section / footer 样式。
 - **日志窗口严格单行**：`lineLimit(1)` + `fixedSize(horizontal: true, vertical: false)` + 窗口右缘裁切，
-  每行只对应一条日志，超长内容向右延伸并隐藏，不换行、不折叠、不产生横向滚动条。
-- 日志历史记录、清空/拷贝当前日志、深度扫描开关、关于信息**全部收进「设置」**；
+  每行只对应一条日志，超长内容向右延伸并隐藏，不换行、不折叠、不产生横向滚动条；
+  日志文案统一改成中文短句（如「组 group.xxx」「容器总数 302」「完成：576 个候选」），能放进窗口。
+- **扫描深度三档**（`ScanDepth`）：快速 4 层 / 每容器 4000 项、深度 7 层 / 12000 项（默认推荐）、
+  极致 10 层 / 30000 项；深度按目录下钻层数计（`Library/Caches/Ads` 是第 3 层）。
+  设置页「扫描选项」卡片内只放三段选择器，当前档位说明放在卡片外的 footer。
+- **候选行里的胶囊不再只写一个数字**：改成「确认 / 高度嫌疑 / 可疑 + 分数」（如「高度嫌疑 70」），
+  点击候选行弹出中文原因（`reasons`），列表里不再堆英文注释。
+- **复制 / 导出二合一**：结果页工具栏只有「复制」（精简 JSON + AI 提示词进剪贴板）与
+  「导出」（同一份精简 JSON 存文件并分享），不再有导出格式菜单；已去掉「已锁记录」列表，
+  回滚仍用「回滚全部」。
+- 设置页的日志 / 扫描历史每行只有一行（标题 + 时间等要点），不显示文件名，也不再排两行；
+  分享入口放进左滑操作（不再在行尾放小图标）。
+- 日志历史记录、清空/拷贝当前日志、**扫描深度三档（快速 / 深度 / 极致）**、关于信息**全部收进「设置」**；
   扫描结果页负责搜索、导出/导入、标记、应用分组与执行锁定/回滚。
 - `AppModel.logs` 为 `[LogEntry]`，每条带 `HH:mm:ss` 生成时间，统一经 `appendLog(_:)` 写入（上限 300 条）；
   首页终端窗只显示文本行，设置页日志文件详情显示逐条时间戳。
@@ -181,19 +192,19 @@ CSStore / `LSApplicationProxy` 提供的本地化名称，再退到内置中文�
   以及成功导入的清单以完整 `ScanReport` JSON 存到 `Documents/Reports/AdSlayer-report-<时间戳>-<短码>.json`。
   注销设备（Respring）会杀掉所有 App 并清空内存，重启后 `AppModel.init()` 自动恢复最新一份，
   结果不再丢失。「设置 → 历史扫描清单」可点一条恢复为当前结果、分享该 JSON、左滑单条删除或全部删除；
-  分区内 `Stepper` 可自定义保留份数（1–50，默认 10），超出自动清理最旧文件。
+  分区内用自绘「左减号 · 数字 · 右加号」步进器调整保留份数（1–50，默认 10），超出自动清理最旧文件。
 - **三类日志/清单均可删除**：当前运行日志「清空当前日志」；历史日志单条/全部删除；历史扫描清单单条/全部删除。
   全部删除均有二次确认；单条删除用左滑操作。
 - 版本号以 `scripts/gen_project.py` 的 `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` 为单一来源，
   `Config/Info.plist` 引用 `$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`；
-  每改一版递增一位。当前版本 **0.2.0**。
+  每改一版递增一位。当前版本 **0.2.1**。
 
-## 主线程与性能（0.2.0 复查）
+## 主线程与性能（0.2.1 复查）
 
 - 启动不再同步读盘：`AppModel.init` 只读 lock-records，日志会话 / 历史清单 / 最新报告
   由串行后台队列 `diskQueue`（`com.adslayer.disk`）加载后回主线程填充。
 - 历史清单的保存、清理（`prune`）、重扫目录（`loadItems`）和单份恢复解码全部走 `diskQueue`；
-  串行队列保证快速拖动 Stepper 时不会被乱序的 prune 误删。
+  串行队列保证连续快速点减号/加号时不会被乱序的 prune 误删。
 - `LogWindow` 改为 `Equatable` + `.equatable()`：扫描进度（每秒多次 `@Published`）
   不再重排最多 300 行的日志窗口；`postProgress` / `postStatus` 值不变时不发布。
 - `sysctl hw.machine` 与版本号缓存进 `CachedSystemInfo`，不再每次 body 求值都调用。

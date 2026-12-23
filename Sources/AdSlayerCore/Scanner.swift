@@ -9,8 +9,8 @@
 //   * Never open() file contents; metadata only (readdir + lstat fallback).
 //   * `readdir` gives d_type, so regular files cost no syscall at all
 //     (previously every entry did an lstat).
-//   * Depth is bounded (default 4 / deep 6) and entries per container are
-//     capped (default 4000 / deep 12000); matching ad dirs are not recursed.
+//   * Depth is bounded by ScanDepth (fast 4 / deep 7 / max 10 levels) and entries
+//     per container are capped (4000 / 12000 / 30000); matching ad dirs are not recursed.
 //   * Container identity (bundleId / display name) is resolved ONCE per
 //     container instead of once per candidate directory.
 //   * Streaming - reports progress and honours cancellation on every step.
@@ -19,13 +19,55 @@
 import Foundation
 import Darwin
 
+/// 扫描深度三档：快速 / 深度 / 极致。
+/// 深度值算的是「目录下钻层数」（root 为第 0 层，Library 是第 1 层，…），
+/// 例如 `Library/Caches/Ads` 是第 3 层，需要深度 >= 3 才扫得到。
+public enum ScanDepth: String, CaseIterable, Sendable {
+    case fast
+    case deep
+    case max
+
+    public var depthLimit: Int {
+        switch self {
+        case .fast: return 4
+        case .deep: return 7
+        case .max: return 10
+        }
+    }
+
+    public var maxEntriesPerContainer: Int {
+        switch self {
+        case .fast: return 4000
+        case .deep: return 12000
+        case .max: return 30000
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .fast: return "快速"
+        case .deep: return "深度"
+        case .max: return "极致"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .fast: return "4 层 · 每容器 4000 项（最快，日常够用）"
+        case .deep: return "7 层 · 每容器 12000 项（推荐，多找一层嵌套缓存）"
+        case .max: return "10 层 · 每容器 30000 项（最全，可能慢数倍）"
+        }
+    }
+}
+
 public struct ScanOptions: Sendable {
-    public var depthLimit: Int = 4
-    public var maxEntriesPerContainer: Int = 4000
+    public var depthLimit: Int = ScanDepth.fast.depthLimit
+    public var maxEntriesPerContainer: Int = ScanDepth.fast.maxEntriesPerContainer
     public var progress: (@Sendable (Int, Int, String) -> Void)
     public var isCancelled: (@Sendable () -> Bool)
 
-    public init(depthLimit: Int = 4, maxEntriesPerContainer: Int = 4000,
+    public init(depthLimit: Int = ScanDepth.fast.depthLimit,
+                maxEntriesPerContainer: Int = ScanDepth.fast.maxEntriesPerContainer,
                 progress: @escaping @Sendable (Int, Int, String) -> Void = { _,_,_ in },
                 isCancelled: @escaping @Sendable () -> Bool = { false }) {
         self.depthLimit = depthLimit
@@ -363,9 +405,29 @@ public final class Scanner: @unchecked Sendable {
             appName = identity?.displayName(forBundle: bid)
                 ?? AppIdentityLookup.launchServicesName(for: bid)
                 ?? AppIdentityLookup.builtInDisplayName(bid)
+                ?? AppIdentityLookup.nickname(for: bid)
                 ?? Locate.displayName(forBundle: bid)
         }
         if appName == nil { appName = Locate.appName(forContainer: root) }
+        if appName == nil, let bid = bundleId, !bid.isEmpty {
+            appName = AppIdentityLookup.nickname(for: bid)
+        }
+        // 兜底：容器此刻已有访问令牌，直接从 metadata plist / Preferences 文件名补齐身份。
+        // CSStore 未命中或布局不匹配时，这一步能把绝大多数 App 的 bundleId/名字补回来。
+        if bundleId == nil || bundleId?.isEmpty == true || appName == nil || appName?.isEmpty == true {
+            let probed = AppIdentityLoader.probeContainer(root, preferName: appName)
+            if bundleId == nil || bundleId?.isEmpty == true, let b = probed.bundleId, !b.isEmpty {
+                bundleId = b
+            }
+            if appName == nil || appName?.isEmpty == true, let n = probed.name, !n.isEmpty {
+                appName = n
+            }
+            if appName == nil || appName?.isEmpty == true, let b = bundleId, !b.isEmpty {
+                appName = AppIdentityLookup.launchServicesName(for: b)
+                    ?? AppIdentityLookup.builtInDisplayName(b)
+                    ?? AppIdentityLookup.nickname(for: b)
+            }
+        }
 
         var count = 0
         let normalizedRoot = IdentityPath.normalize(root)
@@ -388,7 +450,7 @@ public final class Scanner: @unchecked Sendable {
                 out.append(Candidate(
                     path: full, kind: isDir ? .directory : .file,
                     bundleId: bid, appName: appName,
-                    score: 100, reasons: ["app-specific ad cache: \(spec.zh) (\(spec.relPath))"],
+                    score: 100, reasons: ["App 专属广告路径：\(spec.zh) (\(spec.relPath))"],
                     fileCount: fc, totalBytes: bytes, sampleNames: samples
                 ))
             }
@@ -507,7 +569,7 @@ public final class Scanner: @unchecked Sendable {
         if Locker.protectedDirectoryNames.contains(lower) { return (0, []) }
         // Erosion-CN 精确词典：已知广告 SDK / 缓存目录名，直接给最高分。
         if let exact = Self.exactAdSDKNames[lower] {
-            return (100, ["known ad SDK/cache folder: \(exact)"])
+            return (100, ["已知广告 SDK 目录：\(exact)"])
         }
         let rel = path.lowercased()
         let toks = Self.tokens(of: name)
@@ -518,7 +580,7 @@ public final class Scanner: @unchecked Sendable {
         if let k = Self.strongKeywords.first(where: { k in
             toks.contains { $0 == k || $0.hasPrefix(k) || $0.hasSuffix(k) }
         }) {
-            score += 70; reasons.append("name contains strong ad keyword '\(k)'")
+            score += 70; reasons.append("目录名含广告关键词 '\(k)'")
         }
         // Erosion-CN 边界 token 规则：name 含独立 ad/ads + 修饰词
         // (sdk/splash/launch/cache/banner/interstitial/mob) 时也判为广告目录。
@@ -527,15 +589,15 @@ public final class Scanner: @unchecked Sendable {
             let hasAd = boundary.contains("ad") || boundary.contains("ads")
             let mods: Set<String> = ["sdk", "splash", "launch", "cache", "banner", "interstitial", "mob"]
             if hasAd, boundary.contains(where: { mods.contains($0) }) {
-                score += 60; reasons.append("boundary token rule: ad/ads + ad modifier")
+                score += 60; reasons.append("目录名含独立 ad/ads + 修饰词（sdk/splash/cache 等）")
             }
         }
         if let k = Self.weakKeywords.first(where: { toks.contains($0) }) {
-            score += 35; reasons.append("name matches weak ad keyword '\(k)'")
+            score += 35; reasons.append("目录名含弱广告词 '\(k)'")
         }
         // Typical ad caches live under these parents.
-        if rel.contains("/library/caches/") || rel.contains("/tmp/") { score += 15; reasons.append("inside Caches/tmp (typical ad SDK cache location)") }
-        if rel.contains("/documents/") { score += 5; reasons.append("inside Documents") }
+        if rel.contains("/library/caches/") || rel.contains("/tmp/") { score += 15; reasons.append("位于 Caches/tmp（广告 SDK 缓存常见位置）") }
+        if rel.contains("/documents/") { score += 5; reasons.append("位于 Documents") }
         return (min(100, score), reasons)
     }
 }
@@ -583,16 +645,17 @@ public enum Locate {
 
     private static func xattrValue(_ path: String, key: String) -> String? {
         // two-phase getxattr so long values are never truncated by a fixed buffer.
-        let size = path.withCString { p in getxattr(p, key, nil, 0, 0, 0) }
+        let opts = XATTR_NOFOLLOW
+        let size = path.withCString { p in getxattr(p, key, nil, 0, 0, opts) }
         guard size > 0, size <= 64 * 1024 else { return nil }
-        var buf = [CChar](repeating: 0, count: size + 1)
+        let buf = UnsafeMutableRawPointer.allocate(byteCount: size + 1, alignment: 1)
+        defer { buf.deallocate() }
+        buf.initializeMemory(as: UInt8.self, repeating: 0, count: size + 1)
         let len = path.withCString { p in
-            buf.withUnsafeMutableBufferPointer { b in
-                getxattr(p, key, b.baseAddress, b.count - 1, 0, 0)
-            }
+            getxattr(p, key, buf, size, 0, opts)
         }
         guard len > 0 else { return nil }
-        return String(cString: buf)
+        return String(cString: buf.assumingMemoryBound(to: CChar.self))
     }
 
     /// Bundle id from container extended attributes. Tries both path spellings
@@ -611,8 +674,31 @@ public enum Locate {
             }
         }
         if lastErrno != 0 { lastXattrError = "errno \(lastErrno)" }
+        // Sandbox fallback: mint an extension for the container root, then retry xattr.
+        if let mint = mintAccess, let release = mint(container) {
+            defer { release() }
+            for path in pathVariants(container) {
+                for key in keys {
+                    if let raw = xattrValue(path, key: key), let bid = value(fromIdentityRecord: raw) {
+                        return bid
+                    }
+                }
+            }
+        }
         return nil
     }
+
+    /// Optional hook installed by the app layer: returns a block that, when called,
+    /// mints a sandbox extension for a container path and returns a release closure.
+    /// Used as a fallback when the container metadata plist / xattr is not readable
+    /// directly under the app's own sandbox (e.g. other apps' containers).
+    /// Protected by a lock: scan workers read it concurrently, the app layer writes it.
+    nonisolated(unsafe) public static var mintAccess: ((String) -> (() -> Void)?)? = nil {
+        get { mintLock.lock(); defer { mintLock.unlock() }; return _mintAccess }
+        set { mintLock.lock(); _mintAccess = newValue; mintLock.unlock() }
+    }
+    nonisolated(unsafe) private static var _mintAccess: ((String) -> (() -> Void)?)? = nil
+    nonisolated(unsafe) private static let mintLock = NSLock()
 
     private static func readMetadataPlist(_ container: String) -> [String: Any]? {
         let file = ".com.apple.mobile_container_manager.metadata.plist"
@@ -621,6 +707,17 @@ public enum Locate {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { continue }
             if let dict = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] {
                 return dict
+            }
+        }
+        // Sandbox fallback: mint an extension for the container root and retry.
+        if let mint = mintAccess, let release = mint(container) {
+            defer { release() }
+            for root in pathVariants(container) {
+                let path = (root as NSString).appendingPathComponent(file)
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { continue }
+                if let dict = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] {
+                    return dict
+                }
             }
         }
         return nil
@@ -670,5 +767,6 @@ public enum Locate {
     public static func displayName(forBundle bundleId: String) -> String? {
         AppIdentityLookup.launchServicesName(for: bundleId)
             ?? AppIdentityLookup.builtInDisplayName(bundleId)
+            ?? AppIdentityLookup.nickname(for: bundleId)
     }
 }

@@ -21,18 +21,21 @@ enum LogCategory: Int, CaseIterable, Sendable {
     }
 
     static func of(_ text: String) -> LogCategory {
+        // 新文案（中文短句）与旧版 .log 文件里的英文文案都要能归类，保持向后兼容。
         if text.hasPrefix("ERROR") || text.hasPrefix("错误") || text.hasPrefix("cancelled by user")
-            || (text.hasPrefix("done:") && text.contains("candidates")) {
+            || text.hasPrefix("已取消") || text.hasPrefix("done:") || text.hasPrefix("完成：")
+            || text.hasPrefix("回滚失败") || text.hasPrefix("锁定失败") || text.hasPrefix("mint 失败") {
             return .results
         }
-        if text.hasPrefix("App Group =") || text.contains("parent mint")
-            || text.hasPrefix("mint class-7 token") {
+        if text.hasPrefix("App Group =") || text.hasPrefix("组 ") || text.contains("parent mint")
+            || text.contains("父目录") || text.hasPrefix("mint class-7 token") || text.hasPrefix("首容器 mint") {
             return .environment
         }
-        if text.contains("pathleak") || text.hasPrefix("正在枚举容器路径") || text.hasPrefix("容器总数：") {
+        if text.contains("pathleak") || text.hasPrefix("正在枚举容器路径") || text.hasPrefix("容器总数")
+            || text.hasPrefix("应用身份") {
             return .containers
         }
-        if text.hasPrefix("escaped containers:") || text.hasPrefix("mint failures:") {
+        if text.hasPrefix("escaped containers:") || text.hasPrefix("已逃逸容器") {
             return .scanning
         }
         return .actions

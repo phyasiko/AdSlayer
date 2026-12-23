@@ -59,6 +59,7 @@ struct LogEntry: Identifiable, Equatable, Sendable {
     let id = UUID()
     let time: Date
     let text: String
+    /// 列表里显示的时间：精确到秒（时间本身就是这一条日志的名字）。
     var timeText: String { logTimeFormatter.string(from: time) }
 }
 
@@ -243,7 +244,16 @@ final class AppModel: ObservableObject {
     /// 1) mint 容器父目录一次：若扩展对子目录生效，一个 token 就能扫全部容器（快路径）
     /// 2) 否则退回逐容器 mint → 并发扫描（最多 4 个在飞）→ 扫完立即释放该容器句柄
     /// 3) 汇总报告
+    /// 扫描档位（快速 / 深度 / 极致）；旧的 `deep` 布尔入口保留兼容。
+    func startScan(depth: ScanDepth) {
+        startScan(deep: depth != .fast, depth: depth)
+    }
+
     func startScan(deep: Bool = false) {
+        startScan(deep: deep, depth: deep ? .deep : .fast)
+    }
+
+    func startScan(deep: Bool, depth: ScanDepth) {
         guard !scanning else { return }
         setCancelled(false)
         scanning = true
@@ -256,7 +266,8 @@ final class AppModel: ObservableObject {
         let group = appGroup
         let deviceName = UIDevice.current.name
         let systemVersion = UIDevice.current.systemVersion
-        appendLog("App Group = \(group)")
+        appendLog("组 \(group)")
+        appendLog("扫描档位 \(depth.title)（深度 \(depth.depthLimit) 层 · 每容器 \(depth.maxEntriesPerContainer) 项）")
 
         guard let mcm = self.mcm else {
             fail("worse_query symbols unavailable (\(MCM.initFailureReason ?? "unknown"))")
@@ -279,18 +290,18 @@ final class AppModel: ObservableObject {
                    (try? FileManager.default.contentsOfDirectory(atPath: base + "/" + first)) != nil {
                     sharedHandle = parentHandle
                     full = names.map { base + "/" + $0 }
-                    self.postLog("parent mint ok: 1 token covers \(full.count) containers")
+                    self.postLog("父目录授权成功：1 个令牌覆盖 \(full.count) 个容器")
                 } else {
-                    self.postLog("parent mint returned \(parentHandle) but subtree unreadable; per-container mint")
+                    self.postLog("父目录 mint 返回 \(parentHandle)，子树不可读，改逐容器")
                     mcm.release(handle: parentHandle)
                 }
             } else {
-                self.postLog("parent mint failed (\(parentHandle): \(MCM.describe(parentHandle)))")
+                self.postLog("父目录 mint 失败 (\(parentHandle))：\(MCM.describe(parentHandle))")
             }
 
             // ② 父目录列表拿不到时，用 fsgetpath 反查容器路径（与官方 pathleak 同算法）。
             if full.isEmpty {
-                self.postLog("正在枚举容器路径（pathleak）——这一步较慢，进度会持续刷新，请稍候…")
+                self.postLog("定位容器路径（pathleak），稍慢，进度会刷新…")
                 self.postStatus("正在定位容器（可能需要几十秒）…")
                 // 高频 inode / 容器读数只刷新进度行（原位更新），不写入日志：
                 // 日志区只保留阶段里程碑，避免 300+ 条 "找到第 N 个容器" 疯狂刷屏。
@@ -303,10 +314,10 @@ final class AppModel: ObservableObject {
                                           "正在定位容器：已找到 \(found) 个 · 已检查 \(scanned)/\(limit)")
                     }
                 )
-                self.postLog("pathleak 完成：找到 \(full.count) 个容器")
+                self.postLog("pathleak 完成：\(full.count) 个容器")
             }
 
-            self.postLog("容器总数：\(full.count)")
+            self.postLog("容器总数 \(full.count)")
             if full.isEmpty {
                 mcm.release()
                 let why = parentHandle >= 0
@@ -324,6 +335,16 @@ final class AppModel: ObservableObject {
             // 应用身份：先解析 LaunchServices CSStore（InternalDaemon 的 csstore，经 worse_query 扩展读取），
             // 把 容器 UUID -> bundle id / 应用名 的映射交给扫描器；失败时扫描器内部回退 xattr / metadata plist。
             // 注意：csstore 可能被系统锁住不可读，设 6 秒时间上限，避免长卡顿拖慢扫描。
+            //
+            // Locate.mintAccess：给回退链（xattr / metadata plist / Preferences 文件名）临时拿到容器访问令牌用，
+            // 这样 CSStore 未命中时，未授权容器里的身份信息也能读出来（令牌当场释放）。
+            Locate.mintAccess = { [weak mcm] path in
+                guard let mcm = mcm else { return nil }
+                let h = mcm.mint(groupId: group, targetPath: path)
+                guard h >= 0 else { return nil }
+                return { mcm.release(handle: h) }
+            }
+            defer { Locate.mintAccess = nil }   // deferred flag lives until this closure returns
             final class IdentityBox: @unchecked Sendable {
                 private let lock = NSLock()
                 private var value: AppIdentityMap?
@@ -343,9 +364,9 @@ final class AppModel: ObservableObject {
             _ = identityGroup.wait(timeout: .now() + 6)
             let identity = identityBox.get() ?? AppIdentityMap(source: "timeout", diagnostics: "CSStore 读取超时")
             if identity.isEmpty {
-                self.postLog("应用身份：CSStore 未命中（\(identity.source)），逐容器回退 xattr / metadata")
+                self.postLog("应用身份：CSStore 未命中，逐容器回退")
             } else {
-                self.postLog("应用身份：\(identity.containerToBundle.count) 个容器 -> Bundle ID / \(identity.displayNames.count) 个应用名")
+                self.postLog("应用身份：\(identity.containerToBundle.count) 个容器 → \(identity.displayNames.count) 个应用名")
             }
             // Concurrent scan workers mutate these through a lock; wrap them in a
             // Sendable box so strict concurrency does not flag the captured vars.
@@ -355,8 +376,8 @@ final class AppModel: ObservableObject {
             let flight = DispatchSemaphore(value: 4)
             let allDone = DispatchGroup()
             let opts = ScanOptions(
-                depthLimit: deep ? 6 : 4,
-                maxEntriesPerContainer: deep ? 12000 : 4000,
+                depthLimit: depth.depthLimit,
+                maxEntriesPerContainer: depth.maxEntriesPerContainer,
                 isCancelled: { [weak self] in self?.isCancelled() ?? true }
             )
 
@@ -392,7 +413,7 @@ final class AppModel: ObservableObject {
                     } else {
                         failedCount += 1
                         box.addMintError(h)
-                        if i == 0 { self.postLog("mint class-7 token => \(h)") }
+                        if i == 0 { self.postLog("首容器 mint 令牌 → \(h)") }
                         // 只有连续前 3 个容器都失败才认定逃逸本身不可用（App Group 未签对等）；
                         // 单个容器失败不应中断其余容器的扫描。
                         if failedCount >= 3 && failedCount == attempted {
@@ -418,7 +439,7 @@ final class AppModel: ObservableObject {
                     device: deviceName,
                     osVersion: "iOS \(systemVersion)",
                     escape: "worse_query",
-                    scanMode: deep ? "deep" : "fast",
+                    scanMode: depth.rawValue,
                     appsScanned: containers.count,
                     candidates: cs
                 )
@@ -430,7 +451,7 @@ final class AppModel: ObservableObject {
                 device: deviceName,
                 osVersion: "iOS \(systemVersion)",
                 escape: "worse_query",
-                scanMode: deep ? "deep" : "fast",
+                scanMode: depth.rawValue,
                 appsScanned: full.count,
                 candidates: cs
             )
@@ -615,7 +636,7 @@ final class AppModel: ObservableObject {
                 self.report = r
                 self.status = "restored: \(r.candidates.count) candidates"
                 self.beginSession()
-                self.appendLog("restored report from \(item.fileName)")
+                self.appendLog("已恢复历史清单：\(item.fileName)")
                 self.endSession("恢复历史清单 · \(r.candidates.count) 项")
             }
         }
@@ -648,7 +669,7 @@ final class AppModel: ObservableObject {
         endBackgroundWork()
         let kept = partial.candidates.count
         status = kept > 0 ? "cancelled: kept \(kept) candidates" : "cancelled"
-        appendLog("cancelled by user")
+        appendLog("已取消（用户）")
         endSession("扫描已取消 · 保留 \(kept) 项")
         archiveCurrentReport()
     }
@@ -658,9 +679,9 @@ final class AppModel: ObservableObject {
         scanning = false
         endBackgroundWork()
         status = "done: \(report.candidates.count) candidates"
-        appendLog("escaped containers: \(escaped)/\(total)")
-        if !errSummary.isEmpty { appendLog("mint failures: \(errSummary)") }
-        appendLog("done: \(report.candidates.count) candidates")
+        appendLog("已逃逸容器 \(escaped)/\(total)")
+        if !errSummary.isEmpty { appendLog("mint 失败 \(errSummary)") }
+        appendLog("完成：\(report.candidates.count) 个候选")
         endSession("扫描完成 · \(report.candidates.count) 项")
         archiveCurrentReport()
     }
@@ -670,7 +691,7 @@ final class AppModel: ObservableObject {
         scanning = false
         endBackgroundWork()
         status = "error"
-        appendLog("ERROR: \(msg)")
+        appendLog("错误：\(msg)")
         endSession("扫描失败")
     }
 
@@ -716,7 +737,7 @@ final class AppModel: ObservableObject {
                     let flagged = r.candidates.filter { $0.locked }.count
                     self.status = "imported: \(flagged) flagged to lock"
                     self.beginSession()
-                    self.appendLog("imported report: \(flagged) flagged to lock")
+                    self.appendLog("导入完成：已标记 \(flagged) 项待锁")
                     self.endSession("导入清单 · \(flagged) 项待锁")
                     self.archiveCurrentReport()
                     self.errorText = nil
@@ -779,7 +800,7 @@ final class AppModel: ObservableObject {
         }
         let snapshot = pending   // immutable capture for the background closure
         guard snapshot.candidates.contains(where: { $0.locked }) else {
-            appendLog("nothing new to lock (all selected paths already locked)")
+            appendLog("没有新的可锁定目录（均已锁定）")
             return
         }
         locking = true
@@ -798,7 +819,7 @@ final class AppModel: ObservableObject {
                     guard let self = self else { return }
                     self.locking = false
                     self.errorText = "无法获取访问授权（App Group 未配置或 entitlement 缺失），未执行锁定"
-                    self.appendLog("ERROR: 没有可用的 sandbox 扩展，锁定未执行")
+                    self.appendLog("错误：无 sandbox 扩展，锁定未执行")
                     self.endSession("锁定失败 · 无访问授权")
                 }
                 return
@@ -809,10 +830,10 @@ final class AppModel: ObservableObject {
                 self.lockRecords += res.applied
                 self.saveLockRecords()
                 self.locking = false
-                self.appendLog("locked \(res.applied.count), failed \(res.failed.count) (access tokens: \(handles.count))")
+                self.appendLog("锁定成功 \(res.applied.count) · 失败 \(res.failed.count) · 令牌 \(handles.count)")
                 if !res.failed.isEmpty {
                     let names = res.failed.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
-                    self.appendLog("lock failed: \(names)")
+                    self.appendLog("锁定失败：\(names)")
                 }
                 self.endSession("锁定 \(res.applied.count) 项 · 失败 \(res.failed.count) 项")
             }
@@ -836,7 +857,7 @@ final class AppModel: ObservableObject {
                     guard let self = self else { return }
                     self.locking = false
                     self.errorText = "无法获取访问授权（App Group 未配置或 entitlement 缺失），未执行回滚"
-                    self.appendLog("ERROR: 没有可用的 sandbox 扩展，回滚未执行")
+                    self.appendLog("错误：无 sandbox 扩展，回滚未执行")
                     self.endSession("回滚失败 · 无访问授权")
                 }
                 return
@@ -850,10 +871,10 @@ final class AppModel: ObservableObject {
                 self.lockRecords.removeAll { !failedSet.contains($0.path) }
                 self.saveLockRecords()
                 self.locking = false
-                self.appendLog("rolled back \(okCount), failed \(failed.count)")
+                self.appendLog("回滚成功 \(okCount) · 失败 \(failed.count)")
                 if !failed.isEmpty {
                     let names = failed.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
-                    self.appendLog("rollback failed: \(names)")
+                    self.appendLog("回滚失败：\(names)")
                 }
                 self.endSession("回滚全部 · 成功 \(okCount) 项 · 失败 \(failed.count) 项")
             }
@@ -877,7 +898,7 @@ final class AppModel: ObservableObject {
                     guard let self = self else { return }
                     self.locking = false
                     self.errorText = "无法获取访问授权（App Group 未配置或 entitlement 缺失），未执行恢复"
-                    self.appendLog("ERROR: 没有可用的 sandbox 扩展，恢复未执行")
+                    self.appendLog("错误：无 sandbox 扩展，恢复未执行")
                     self.endSession("恢复失败 · 无访问授权")
                 }
                 return
@@ -889,10 +910,10 @@ final class AppModel: ObservableObject {
                 if failed.isEmpty {
                     self.lockRecords.removeAll { $0.id == target.id }
                     self.saveLockRecords()
-                    self.appendLog("rolled back \((target.path as NSString).lastPathComponent)")
+                    self.appendLog("已恢复 \((target.path as NSString).lastPathComponent)")
                     self.endSession("恢复单项 · \((target.path as NSString).lastPathComponent)")
                 } else {
-                    self.appendLog("ERROR: 恢复失败 \((target.path as NSString).lastPathComponent)")
+                    self.appendLog("错误：恢复失败 \((target.path as NSString).lastPathComponent)")
                     self.endSession("恢复失败 · \((target.path as NSString).lastPathComponent)")
                 }
             }
