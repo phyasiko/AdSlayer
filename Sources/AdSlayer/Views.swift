@@ -529,7 +529,7 @@ struct ScanView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView()
             }
-            .onChange(of: confirmRespring) { _, want in
+            .onChange(of: confirmRespring) { want in
                 guard want else { return }
                 confirmRespring = false
                 ConfirmAlert.present(
@@ -538,7 +538,7 @@ struct ScanView: View {
                     confirmTitle: "注销设备"
                 ) { model.respringRequested = true }
             }
-            .onChange(of: model.errorText) { _, text in
+            .onChange(of: model.errorText) { text in
                 guard let text = text, !text.isEmpty else { return }
                 ConfirmAlert.info(title: "错误", message: text) { model.errorText = nil }
             }
@@ -637,21 +637,21 @@ struct SettingsView: View {
                     }
                 }
             }
-            .onChange(of: showClearConfirm) { _, want in
+            .onChange(of: showClearConfirm) { want in
                 guard want else { return }
                 showClearConfirm = false
                 ConfirmAlert.present(title: "清空当前运行日志？",
                                      message: "只清空首页日志窗口的当前显示；已保存的日志历史文件会保留。",
                                      confirmTitle: "清空") { model.clearLogs() }
             }
-            .onChange(of: confirmClearHistory) { _, want in
+            .onChange(of: confirmClearHistory) { want in
                 guard want else { return }
                 confirmClearHistory = false
                 ConfirmAlert.present(title: "删除全部历史日志？",
                                      message: "会永久删除 Documents/Logs 里的全部日志文件，无法恢复。当前运行日志不受影响。",
                                      confirmTitle: "全部删除") { model.deleteAllLogSessions() }
             }
-            .onChange(of: confirmClearReports) { _, want in
+            .onChange(of: confirmClearReports) { want in
                 guard want else { return }
                 confirmClearReports = false
                 ConfirmAlert.present(title: "删除全部历史扫描清单？",
@@ -723,7 +723,6 @@ struct CandidateRow: View {
                 }
             }
             .padding(14)
-            .presentationCompactAdaptation(.popover)
         }
     }
 }
@@ -872,7 +871,7 @@ struct ListView: View {
                         model.errorText = "导入失败：\(error.localizedDescription)"
                     }
                 }
-                .onChange(of: confirmLock) { _, want in
+                .onChange(of: confirmLock) { want in
                     guard want else { return }
                     confirmLock = false
                     ConfirmAlert.present(
@@ -881,7 +880,7 @@ struct ListView: View {
                         confirmTitle: "清空并锁死"
                     ) { model.applyLocks() }
                 }
-                .onChange(of: model.errorText) { _, text in
+                .onChange(of: model.errorText) { text in
                     guard let text = text, !text.isEmpty else { return }
                     ConfirmAlert.info(title: "提示", message: text) { model.errorText = nil }
                 }
