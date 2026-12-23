@@ -30,6 +30,7 @@ Config/
 scripts/
   gen_project.py         # 从 Sources 生成 AdSlayer.xcodeproj（含 framework 链接+嵌入）
   lint.py                # 静态自检 + spec guards（锚定上游常量/构建约束/UI 规则）
+  prepush_check.py       # 推送编译前自检（强制，见「推送编译前自检」）
   scan_report.py         # 离线打分 + lock 模拟
 ```
 
@@ -260,3 +261,21 @@ CSStore / `LSApplicationProxy` 提供的本地化名称，再退到内置中文�
 
 `scripts/lint.py` 里的 spec guards 会把上述关键事实锚定住（上游常量、`free(token)`、
 pathleak 回退、锁定前重新 mint、rpath 设置、workflow 校验），改坏即报错。
+
+## 推送编译前自检（强制）
+
+成员说「推送编译」时，在 `git push` / 触发 Actions 之前必须先运行：
+
+```bash
+python3 scripts/prepush_check.py
+```
+
+五项全过（输出 `自检 PASS`）才允许推送；任一项 FAIL 都不推送，避免浪费付费 CI 额度。
+1. `scripts/gen_project.py` 重新生成工程通过（Sources 清单与 pbxproj 一致）；
+2. `scripts/lint.py` 规范守卫通过；
+3. `swiftc -parse` 全部 Swift 源文件语法通过；
+4. Swift 作用域自检：`Self.member` 必须在当前类型（含 extension）成员中、`Type.member`
+   必须在对应项目类型中定义、跨类型调用项目内 `static func` 必须带类型限定。
+   本地 Linux 工具链只做 `-parse` 不做类型检查，这一项专门补这个盲区
+   （专治历史事故：`Locker` 里写 `Self.canonical`、裸 `canonical(` 调用 `WhitelistStore.canonical`）；
+5. 工作区无 PAT / 私钥 / 临时 `.pat` 文件。
