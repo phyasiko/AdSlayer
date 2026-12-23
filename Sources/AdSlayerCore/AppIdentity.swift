@@ -545,7 +545,9 @@ public enum CSStoreLocator {
             group.enter()
             q.async {
                 defer { group.leave() }
-                var buf = [CChar](repeating: 0, count: 1024)
+                let buf = UnsafeMutablePointer<CChar>.allocate(capacity: 1024)
+                defer { buf.deallocate() }
+                buf.initialize(repeating: 0, count: 1024)
                 var localFsid = fsid
                 while !state.timedOut() {
                     guard let c = state.claimChunk() else { return }
