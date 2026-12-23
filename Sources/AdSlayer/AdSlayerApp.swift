@@ -321,6 +321,32 @@ final class AppModel: ObservableObject {
             self.postProgress(0, containers.count, "")
 
             let scanner = Scanner()
+            // 应用身份：先解析 LaunchServices CSStore（InternalDaemon 的 csstore，经 worse_query 扩展读取），
+            // 把 容器 UUID -> bundle id / 应用名 的映射交给扫描器；失败时扫描器内部回退 xattr / metadata plist。
+            // 注意：csstore 可能被系统锁住不可读，设 6 秒时间上限，避免长卡顿拖慢扫描。
+            final class IdentityBox: @unchecked Sendable {
+                private let lock = NSLock()
+                private var value: AppIdentityMap?
+                func set(_ v: AppIdentityMap) { lock.lock(); value = v; lock.unlock() }
+                func get() -> AppIdentityMap? { lock.lock(); defer { lock.unlock() }; return value }
+            }
+            let identityBox = IdentityBox()
+            let identityGroup = DispatchGroup()
+            identityGroup.enter()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let map = AppIdentityLoader.load(mcm: mcm, groupId: group, log: { line in
+                    self?.postLog(line)
+                })
+                identityBox.set(map)
+                identityGroup.leave()
+            }
+            _ = identityGroup.wait(timeout: .now() + 6)
+            let identity = identityBox.get() ?? AppIdentityMap(source: "timeout", diagnostics: "CSStore 读取超时")
+            if identity.isEmpty {
+                self.postLog("应用身份：CSStore 未命中（\(identity.source)），逐容器回退 xattr / metadata")
+            } else {
+                self.postLog("应用身份：\(identity.containerToBundle.count) 个容器 -> Bundle ID / \(identity.displayNames.count) 个应用名")
+            }
             // Concurrent scan workers mutate these through a lock; wrap them in a
             // Sendable box so strict concurrency does not flag the captured vars.
             let box = ScanCollectBox()
@@ -339,7 +365,7 @@ final class AppModel: ObservableObject {
                 flight.wait()
                 allDone.enter()
                 scanQueue.async {
-                    let found = scanner.scan(containerRoots: [container], options: opts)
+                    let found = scanner.scan(containerRoots: [container], options: opts, identity: identity)
                     if releaseAfter { mcm.release(handle: handle) }
                     box.add(found)
                     let done = box.markCompleted()
@@ -423,16 +449,26 @@ final class AppModel: ObservableObject {
             .map { $0.hasPrefix("/var/") ? "/private" + $0 : $0 }
         guard !containers.isEmpty else { return [] }
 
-        let base = "/private/var/mobile/Containers/Data/Application"
-        let parent = mcm.mint(groupId: group, targetPath: base)
-        if parent >= 0 {
-            if let first = containers.first,
-               (try? FileManager.default.contentsOfDirectory(atPath: first)) != nil {
-                return [parent]
+        // 仅对「数据容器」尝试父目录一次授权；AppGroup 目标（Shared/AppGroup）逐个 mint
+        // （iOS 26 父目录 mint 只对 AppGroup/System 生效，对 App 数据容器不生效）。
+        let dataContainers = containers.filter { !$0.contains("/Shared/AppGroup/") }
+        if !dataContainers.isEmpty {
+            let base = "/private/var/mobile/Containers/Data/Application"
+            let parent = mcm.mint(groupId: group, targetPath: base)
+            if parent >= 0 {
+                if let first = dataContainers.first,
+                   (try? FileManager.default.contentsOfDirectory(atPath: first)) != nil {
+                    // 父目录 token 覆盖全部数据容器；AppGroup 容器仍需单独授权。
+                    var handles = [parent]
+                    for container in containers where container.contains("/Shared/AppGroup/") {
+                        let h = mcm.mint(groupId: group, targetPath: container)
+                        if h >= 0 { handles.append(h) }
+                    }
+                    return handles
+                }
+                mcm.release(handle: parent)
             }
-            mcm.release(handle: parent)
         }
-
         var handles: [Int64] = []
         for container in containers {
             let h = mcm.mint(groupId: group, targetPath: container)
@@ -735,7 +771,9 @@ final class AppModel: ObservableObject {
         var pending = r
         for i in pending.candidates.indices {
             let c = pending.candidates[i]
-            if c.locked && (already.contains(c.path) || !Locker.isSafeToLock(c.path)) {
+            if c.locked && (already.contains(c.path)
+                            || !Locker.isSafeToTouch(c.path, bundleId: c.bundleId)
+                            || Locker.isWhitelisted(c.path, bundleId: c.bundleId)) {
                 pending.candidates[i].locked = false
             }
         }

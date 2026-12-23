@@ -11,6 +11,7 @@
 		EF331F145AFC8AA2C694BC93 /* RespringView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 466BA3A153AFC0A2F7DD19EF /* RespringView.swift */; };
 		73ACF345EF83AD2388DAA322 /* ScanArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A69C127720D9C7EA0C89757F /* ScanArchive.swift */; };
 		A141B55FF4361F09E5805E2C /* Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBBAC905293A583B1913FAB9 /* Views.swift */; };
+		E89136933ACD98BF929EBC51 /* AppIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8681EE39658BA22148AB1422 /* AppIdentity.swift */; };
 		EF3367B5779DD490F40A8021 /* Exporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */; };
 		915A1880F2749A0E28EA1106 /* Locker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525683BC42299F9B6878DBAC /* Locker.swift */; };
 		FC51F54D1CB9F1953C2F4999 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 779D4D099006ED13015FFEF2 /* Models.swift */; };
@@ -38,6 +39,7 @@
 		466BA3A153AFC0A2F7DD19EF /* RespringView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RespringView.swift"; path = "RespringView.swift"; sourceTree = "<group>"; };
 		A69C127720D9C7EA0C89757F /* ScanArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ScanArchive.swift"; path = "ScanArchive.swift"; sourceTree = "<group>"; };
 		DBBAC905293A583B1913FAB9 /* Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Views.swift"; path = "Views.swift"; sourceTree = "<group>"; };
+		8681EE39658BA22148AB1422 /* AppIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppIdentity.swift"; path = "AppIdentity.swift"; sourceTree = "<group>"; };
 		A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Exporter.swift"; path = "Exporter.swift"; sourceTree = "<group>"; };
 		525683BC42299F9B6878DBAC /* Locker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Locker.swift"; path = "Locker.swift"; sourceTree = "<group>"; };
 		779D4D099006ED13015FFEF2 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Models.swift"; path = "Models.swift"; sourceTree = "<group>"; };
@@ -100,6 +102,7 @@
 		6181C844C135BE67318DCF39 /* AdSlayerCore */ = {
 			isa = PBXGroup;
 			children = (
+				8681EE39658BA22148AB1422 /* AppIdentity.swift */,
 				A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */,
 				525683BC42299F9B6878DBAC /* Locker.swift */,
 				779D4D099006ED13015FFEF2 /* Models.swift */,
@@ -218,6 +221,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E89136933ACD98BF929EBC51 /* AppIdentity.swift in Sources */,
 				EF3367B5779DD490F40A8021 /* Exporter.swift in Sources */,
 				915A1880F2749A0E28EA1106 /* Locker.swift in Sources */,
 				FC51F54D1CB9F1953C2F4999 /* Models.swift in Sources */,

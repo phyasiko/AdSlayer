@@ -323,6 +323,50 @@ for banned, desc in [
         spec_fail.append('Views.swift must not reintroduce: ' + desc)
 
 scanner = open(os.path.join(SRC, 'AdSlayerCore', 'Scanner.swift'), encoding='utf-8').read()
+# ---- 本轮：应用身份 / 白名单 / 安全边界 / 首页与设置 UI 守卫 ----
+identity = open(os.path.join(SRC, 'AdSlayerCore', 'AppIdentity.swift'), encoding='utf-8').read()
+for needle, desc in [
+    ('public struct AppIdentityMap: Sendable', 'identity map crosses to scan workers'),
+    ('CSStoreIndex.parse', 'LaunchServices CSStore parser'),
+    ('27.2b', '27.2 layout variants kept'),
+    ('com.apple.containermanager.identity', 'iOS >= 27.2 xattr key fallback'),
+    ('com.apple.containermanager.identifier', 'iOS < 27.2 xattr key fallback'),
+    ('applicationProxyForIdentifier:', 'LaunchServices localized display name lookup'),
+]:
+    if needle not in identity and needle not in scanner:
+        spec_fail.append('AppIdentity/Scanner missing: ' + desc)
+
+if 'AppIdentityLoader.load(mcm: mcm, groupId: group' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: scan must load app identity from LaunchServices CSStore')
+if 'scanner.scan(containerRoots: [container], options: opts, identity: identity)' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: scan worker must pass resolved identity map to Scanner')
+for needle, desc in [
+    ('public final class WhitelistStore', 'App/AppGroup/path whitelist store'),
+    ('com.smzdm.client.ios', 'default crash-prone app whitelist seed'),
+    ('isSafeAppGroupPath', 'App Group container safety boundary'),
+    ('forbiddenSystemPrefixes', 'system path blocklist'),
+    ('isSafeToTouch', 'unified lock safety gate'),
+    ('isWhitelisted(', 'whitelist gate used by batch lock'),
+]:
+    if needle not in locker:
+        spec_fail.append('Locker.swift missing: ' + desc)
+if 'static let appSpecificAdPaths' not in scanner or 'static let exactAdSDKNames' not in scanner:
+    spec_fail.append('Scanner.swift: Erosion-CN curated app paths / exact SDK dictionary missing')
+if 'boundaryTokens(of:' not in scanner:
+    spec_fail.append('Scanner.swift: Erosion-CN boundary token rule missing')
+for banned, desc in [
+    ('Button("查看结果（', 'home must not show a separate view-results button (tab bar is the entry)'),
+]:
+    if banned in views:
+        spec_fail.append('Views.swift must not contain: ' + desc)
+for needle, desc in [
+    ('struct AboutInfoRow: View', 'settings about rows must share one single-line right-aligned layout'),
+    ('minimumScaleFactor(0.7)', 'long App Group / system value must shrink instead of wrapping'),
+    ('HeaderLabel("白名单（跳过锁定）", symbol: "checkmark.shield")', 'whitelist management section on results page'),
+]:
+    if needle not in views:
+        spec_fail.append('Views.swift missing: ' + desc)
+
 for needle, desc in [
     ('com.apple.containermanager.identifier', 'iOS < 27.2 container xattr key'),
     ('com.apple.containermanager.identity', 'iOS >= 27.2 container xattr key'),

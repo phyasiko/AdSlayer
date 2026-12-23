@@ -446,11 +446,6 @@ struct ScanView: View {
                             model.startScan(deep: deepScan)
                         }
                         Button("注销设备 (Respring)") { confirmRespring = true }
-                        if let r = model.report, !r.candidates.isEmpty {
-                            Button("查看结果（\(r.candidates.count) 项）") {
-                                model.selectedTab = 1
-                            }
-                        }
                     }
                 } header: {
                     HeaderLabel("操作", symbol: "gear")
@@ -487,6 +482,32 @@ struct ScanView: View {
             } message: {
                 Text(model.errorText ?? "")
             }
+        }
+    }
+}
+
+/// 设置「关于」的一行：标题左对齐，值固定在右侧单行显示。
+/// 超长值（如 App Group / 系统型号）用尾部截断 + 缩字，不会掉到下一行破坏排版。
+private struct AboutInfoRow: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        // 用 GeometryReader 而不是 Spacer 撑开：Spacer 会把长值挤压或推成换行，
+        // 结果是 App Group 的值掉到标题下一行；这里让标题固定、值占右侧剩余宽度单行截断。
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Text(value)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .minimumScaleFactor(0.7)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 }
@@ -529,10 +550,12 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("版本", value: appVersionText())
-                    LabeledContent("系统", value: "iOS \(UIDevice.current.systemVersion) (\(deviceModelIdentifier()))")
-                    LabeledContent("App Group", value: model.appGroup)
-                    LabeledContent("状态", value: model.status)
+                    // 「关于」统一用自定义行：长值（App Group / 系统版本）在同一行右对齐、
+                    // 单行省略（中间截断），行高与左右排版和短值（版本/状态）完全一致。
+                    AboutInfoRow(title: "版本", value: appVersionText())
+                    AboutInfoRow(title: "系统", value: "iOS \(UIDevice.current.systemVersion) (\(deviceModelIdentifier()))")
+                    AboutInfoRow(title: "App Group", value: model.appGroup)
+                    AboutInfoRow(title: "状态", value: model.status)
                 } header: {
                     HeaderLabel("关于", symbol: "info.circle")
                 } footer: {
@@ -603,6 +626,9 @@ struct CandidateRow: View {
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Color.orange.opacity(0.18)))
                     .foregroundStyle(.orange)
+                if Locker.isWhitelisted(candidate.path, bundleId: candidate.bundleId) {
+                    Image(systemName: "checkmark.shield.fill").font(.caption).foregroundStyle(.green)
+                }
                 if candidate.locked {
                     Image(systemName: "lock.fill").font(.caption).foregroundStyle(.red)
                 }
@@ -628,6 +654,10 @@ struct ListView: View {
     @State private var onlyFlagged = false
     @State private var confirmLock = false
     @State private var query = ""
+    @State private var whitelistRules: [WhitelistStore.Rule] = WhitelistStore.shared.snapshot()
+    @State private var showWhitelistEditor = false
+    @State private var whitelistInput = ""
+    @State private var whitelistNote = ""
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -768,6 +798,7 @@ struct ListView: View {
             if let r = model.report {
                 section(r)
                 lockSection
+                whitelistSection
             } else {
                 emptyRow(title: "还没有扫描结果", subtitle: "先到「扫描」页开始扫描，或在设置中恢复历史清单")
             }
@@ -844,7 +875,7 @@ struct ListView: View {
             if visible.count != r.candidates.count {
                 Text("当前显示 \(visible.count) 项 / \(buckets.count) 个应用")
             } else {
-                Text("共 \(buckets.count) 个应用。应用名取容器 Info.plist（可读时），否则显示 Bundle ID。")
+                Text("共 \(buckets.count) 个应用。应用名来自 LaunchServices CSStore（不可用时回退容器 xattr / metadata plist），都没有则显示 Bundle ID。")
             }
         }
     }
@@ -897,6 +928,84 @@ struct ListView: View {
             } footer: {
                 Text("「恢复」只还原该目录的权限；已清空的内容无法恢复。")
             }
+        }
+    }
+
+    @ViewBuilder
+    private var whitelistSection: some View {
+        Section {
+            if whitelistRules.isEmpty {
+                Text("暂无白名单。被加入白名单的 App / AppGroup / 路径在批量锁定时会自动跳过。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(whitelistRules) { rule in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(rule.kind == .bundleID ? "App / AppGroup" : "路径")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text(rule.target)
+                                .font(.subheadline.monospacedDigit())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if !rule.note.isEmpty {
+                                Text(rule.note)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        Button("移除") {
+                            WhitelistStore.shared.remove(id: rule.id)
+                            whitelistRules = WhitelistStore.shared.snapshot()
+                        }
+                        .font(.caption)
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+            Button {
+                showWhitelistEditor = true
+            } label: {
+                Label("添加白名单", systemImage: "plus.circle")
+            }
+        } header: {
+            HStack {
+                HeaderLabel("白名单（跳过锁定）", symbol: "checkmark.shield")
+                Spacer()
+                Text("\(whitelistRules.count) 条")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text("对齐 Erosion-CN：按 Bundle ID（含 AppGroup 前缀）或精确路径白名单；批量锁定「全部标记」时会自动跳过白名单内 App，避免锁死导致闪退。默认内置 com.smzdm.client.ios。")
+        }
+        .alert("添加白名单", isPresented: $showWhitelistEditor) {
+            TextField("Bundle ID / AppGroup / 路径", text: $whitelistInput)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            TextField("备注（可选）", text: $whitelistNote)
+            Button("添加") {
+                let raw = whitelistInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                let note = whitelistNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                var added = false
+                if raw.hasPrefix("/") {
+                    if WhitelistStore.shared.addPathRule(raw, note: note) == nil {
+                        model.errorText = "路径白名单需要位于 App 数据容器内（/var/mobile/Containers/Data/Application/…）"
+                    } else { added = true }
+                } else {
+                    if WhitelistStore.shared.addBundleRule(raw, note: note) == nil {
+                        model.errorText = "Bundle ID / AppGroup 不能为空且不能包含空格或斜杠"
+                    } else { added = true }
+                }
+                whitelistRules = WhitelistStore.shared.snapshot()
+                if added { whitelistInput = ""; whitelistNote = "" }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("输入 Bundle ID（如 com.example.app）或 AppGroup（group.xxx），或 /var/mobile/Containers/Data/Application/... 开头的精确路径。")
         }
     }
 

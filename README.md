@@ -13,8 +13,9 @@ Sources/
     QueryEngine.swift    # worse_query：class-7 MCM 查询 + sandbox token（对照上游实现）
     PathLeak.swift       # fsgetpath 按 inode 枚举容器路径（上游 pathleak 同算法）
     Models.swift         # Candidate / ScanReport / LockRecord
-    Scanner.swift        # 有界深度枚举容器、关键词打分、进度回调
-    Locker.swift         # 清空 + chmod 0555 + 只读占位；记录/回滚
+    Scanner.swift        # 有界深度枚举容器、关键词/词典打分、逐 App 定制路径、进度回调
+    AppIdentity.swift    # 容器 UUID → Bundle ID / 应用名（LaunchServices CSStore + xattr 回退）
+    Locker.swift         # 清空 + chmod 0555 + 只读占位；白名单；记录/回滚
     Exporter.swift       # JSON 导出/导入 + 给 AI 的 prompt 文本
   AdSlayer/              # SwiftUI App（遵循 Apple HIG）
     AdSlayerApp.swift    # AppModel：扫描调度 / 会话打包日志 / 导入锁定回滚
@@ -22,7 +23,7 @@ Sources/
     LogArchive.swift     # 一次操作 = 一个 .log 文件，文件内按 5 类分节；落盘/恢复/删除/分享
     ScanArchive.swift    # 扫描清单持久化（Documents/Reports），注销/重启后仍可恢复/删除
     RespringView.swift   # 一键注销设备（WebKit 渲染压力，横向对比 Erosion 与 GestaltEdit）
-    Assets.xcassets      # AppIcon（1024 单尺寸）
+    Assets.xcassets      # AppIcon（1024 单尺寸，暖橙棕渐变 + 45° 斜杠划过白色广告卡片，仿 Erosion 的极简图标风格）
 Config/
   Info.plist
   AdSlayer.entitlements  # 必须把你的 App Group 填进去
@@ -93,7 +94,44 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 
 ## 应用身份解析（横向对比后的选型）
 
-`MCM.mint()` 固定给 `Library/Caches`（`partCaches = 3`）签扩展，拿不到容器根 metadata plist，
+**结果页此前「全都归入未知应用 / 只是文件夹列表」的根因**：旧版扫描数据 576 条候选的
+`bundleId` / `appName` 全部为 nil（xattr 在沙盒下读取被拒，且没有备用身份通道），
+分组键退化为 `"未知应用"`。本版新增 `AppIdentity.swift` 并接入 `AppModel.startScan`：
+
+1. **LaunchServices CSStore2（主通道）**：`CSStoreLocator.findLatest` 用 `fsgetpath` 在 inode 空间
+   定位 `com.apple.LaunchServices-*-v2.csstore`（`InternalDaemon/<UUID>/Library/Caches/`），
+   用 worse_query `mint` 获取 `Library/Caches` 读权限后读取并解析 `bdsl` 魔数数据库；
+   `CSStoreIndex.parse` 支持 iOS 26 / 27.0 / 27.2（含 27.2b/c/d 变体）六种 bundle record 布局，
+   从容器字符串字段还原 `容器 UUID → bundle id` 与 CSStore 内置应用名。读取设 6 秒超时，
+   避免 csstore 被锁时卡住扫描。
+2. **容器 xattr（回退）**：`Locate.xattrBundleId` 同时尝试 `com.apple.containermanager.identifier`
+   与 `com.apple.containermanager.identity`（iOS ≥ 27.2 为多行记录，取 `identifier:` 行），
+   覆盖 `/var` 与 `/private/var` 两种路径拼写，两阶段 `getxattr` 不截断。
+3. **metadata plist / 文件名（兜底）**：`.com.apple.mobile_container_manager.metadata.plist` 的
+   `MCMMetadataIdentifier` / `MCMMetadataInfoPlist`，再不行才用 `Library/Preferences/<bundleid>.plist`、
+   `Saved Application State/<bundleid>.savedState` 文件名。
+4. **显示名**：`LSApplicationProxy.applicationProxyForIdentifier:`（沙盒内可应答）→ CSStore 名 →
+   内置常见系统 / 中国区 App 中文名表；都没有时显示 Bundle ID，不把 Bundle ID 冒充中文应用名。
+5. 扫描结果按应用池 `AppBucket` 分组（`bundleId` 为稳定键、`appName` 为标题），跨容器去重、
+   按分数 + 应用名排序，结果页按应用折叠展示。
+
+### Erosion / Erosion-CN 广告锁定与白名单调研结论（本版已吸收）
+
+- **已采纳**：白名单存储 + 默认防闪退 App；`neverTouchOrDescend` 保护目录；`exactAdSDKMap`
+  精确词典（88 项，覆盖 KSAdSDK / 穿山甲 / 优量汇 / 百度百青藤 / TopOn / TradPlus / GroMore /
+  Sigmob / Mintegral / 章鱼 / 倍孜 / Tanx 等）；`appSpecificAdPaths` 按 App 定制路径（27 个 App、66 条，
+  如腾讯视频 TADCache/QAD、微博 wb_ad_cache、知乎 ZHAdCache、京东 startADImage 等）；
+  Erosion-CN 边界 token 规则（`ad/ads` + 修饰词）；目录锁定「先 0755 → 清空 → 哨兵 → 0555 → 校验」顺序；
+  AppGroup 容器安全边界与系统前缀黑名单；`shouldIgnoreContainerID` 等。
+- **未采纳 / 差异说明**：Erosion-CN 的 `applySingleFileReadOnlyLock` 会把单文件配置截断为最小空负载
+  （0444）；AdSlayer 只对**目录**做「清空 + 只读」，单文件保持「仅 0444」（清空配置有让 App 无法启动的风险，
+  且现网候选以目录为主）。哨兵文件名不同：AdSlayer 用 `.adslayer-lock`，Erosion-CN 用 `.erosion_adlock`——
+  两者互不识别；AdSlayer 清理时会同时保留两种哨兵，但不会把 `.erosion_adlock` 当作自己锁的标记。
+- **已知固有局限（与 Erosion 相同）**：纯联网实时下发、内存渲染的广告权限层拦不住；部分 App 锁死目录后会
+  换目录或闪退（这正是白名单存在的意义）。
+
+
+（早期调研）`MCM.mint()` 固定给 `Library/Caches`（`partCaches = 3`）签扩展，拿不到容器根 metadata plist，
 因此必须另找通道解析应用身份。对比过四条路径：
 
 | 通道 | 得到的 | 结论 |
@@ -104,11 +142,10 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 | `LSCopyApplicationURLsForBundleIdentifier` | — | Apple 文档标注仅 macOS 10.10–12，iOS 不存在 ❌ |
 
 Erosion 文件浏览器实际是把 xattr 返回的 **Bundle ID 直接当成容器显示名**（`FileItemHelpers.swift`），
-并非中文本地化应用名。AdSlayer 不照搬这个做法，而是把两者明确拆开：
-分组主键用稳定的 Bundle ID，标题优先使用容器 Info.plist 的本地化应用名（可读时），
-否则显示 Bundle ID 并在副标题标明，不把 Bundle ID 冒充成中文应用名。
-`Locate.xattrBundleId` 相比参考实现做了两处改进：两阶段 `getxattr` 动态取长度避免 512 字节截断；
-在 `identity` 的所有行中定位 `identifier:` 而非假定最后一行。
+并非中文本地化应用名。AdSlayer 不照搬这个做法：分组主键用稳定的 Bundle ID，显示标题优先用
+CSStore / `LSApplicationProxy` 提供的本地化名称，再退到内置中文名表；都拿不到时才显示 Bundle ID，
+不把 Bundle ID 冒充成中文应用名。`Locate.xattrBundleId` 相比参考实现做了两处改进：
+两阶段 `getxattr` 动态取长度避免 512 字节截断；在 `identity` 的所有行中定位 `identifier:` 而非假定最后一行。
 
 ## 首页布局、导航、日志显示与版本管理
 
@@ -118,7 +155,8 @@ Erosion 文件浏览器实际是把 xattr 返回的 **Bundle ID 直接当成容�
   首页 `HeaderLabel("日志", symbol: "apple.terminal")` 分区里是 `LogWindow` 套用 Erosion 的
   `TerminalPlatter`（250 高、`Color(.quaternarySystemFill)`、`terminalRad` 圆角终端底板），
   footer 为日志下方灰色小字状态行（`v0.2.0 · iOS … (iPhone18,4) · 状态`，**不单独成框**）；
-  `HeaderLabel("操作", symbol: "gear")` 分区为原生 List 行按钮（开始/重新扫描、注销设备、查看结果）。
+  `HeaderLabel("操作", symbol: "gear")` 分区为原生 List 行按钮（开始/重新扫描、注销设备）——
+  **已去掉首页「查看结果（N 项）」按钮**，结果通过底部「结果」标签页进入。
   设置入口是首页 toolbar 右上角齿轮 → `.sheet` 的 `SettingsView`（Erosion `SettingsView` 的
   `List` + `HeaderLabel` 分区 + `ToolbarLabel` 关闭按钮结构）。
 - 组件结构移植自 `/tmp/Erosion` 源码：`HeaderLabel`（`App/UI/Lists/HeaderLabel.swift`）、
@@ -165,9 +203,20 @@ Erosion 文件浏览器实际是把 xattr 返回的 **Bundle ID 直接当成容�
 ## 路径安全（可锁范围）
 
 - 只能锁 `/var/mobile/Containers/Data/Application/<UUID>/Library/Caches/...` 或 `.../tmp/...`
-  下的目录（`Locker.isSafeToLock`）；容器根目录、`Documents`、`Library/Preferences`、系统目录、
+  下的目录（`Locker.isSafeToLock`），以及 `.../Shared/AppGroup/<UUID>/Library/Caches/...` 或 `.../tmp/...`
+  （`Locker.isSafeAppGroupPath`）；容器根目录、`Documents`、`Library/Preferences`、系统目录、
   含 `..` 的路径都会在锁定和导入时被拒绝，避免被 AI/JSON 误写路径后清空真实数据。
-- 锁定顺序：先写只读占位 + `chmod 0555` 验证成功后才清空内容，最后再次校验 0555；任一步失败恢复原权限。
+- **系统前缀黑名单 / 保护目录**：`Locker.forbiddenSystemPrefixes` 明确禁止 `Shared/SystemGroup`、
+  `var/containers/Bundle`、`InternalDaemon`、`PluginKitPlugin`、`System`、`/usr`、`/bin` 等；
+  `Locker.protectedDirectoryNames`（对齐 Erosion-CN `neverTouchOrDescend` 并补充 `SplashBoard`、`WebKit` 等）
+  命中的目录在扫描打分与锁定两端都直接跳过。
+- **白名单（对齐 Erosion-CN `AdWhitelistStore`）**：`WhitelistStore` 持久化到 UserDefaults，
+  支持 Bundle ID / AppGroup（`group.<bundle>` 前缀匹配）/ 精确路径规则；批量锁定时自动跳过白名单内
+  App，并预置 `com.smzdm.client.ios`（锁死开屏目录会触发启动闪退 的已知案例）作为默认保护。
+  结果页新增「白名单（跳过锁定）」分区可查看 / 添加 / 移除规则；候选行上会显示绿色盾牌标记。
+- 锁定顺序（对齐 Erosion-CN `applyDirectorySentinelLock`）：先 `chmod 0755` 放开 → 清空内容 →
+  `open(O_CREAT|O_TRUNC|O_WRONLY|O_NOFOLLOW)` 写 0 字节哨兵 `.adslayer-lock` 并 `chmod 0444` →
+  `chmod 0555` → `lstat` 校验；任一步失败恢复原权限并返回 nil。
 
 ## 关键限制（务必读）
 

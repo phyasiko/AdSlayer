@@ -203,7 +203,7 @@ public enum Exporter {
             } else {
                 // 新路径（不在当前扫描结果里）：只接受 Library/Caches 或 tmp 下的广告目录，
                 // 防止导入的 JSON 写入 Documents/容器根等位置后被锁死清空。
-                guard Locker.isSafeToLock(p) else { continue }
+                guard Locker.isSafeToTouch(p, bundleId: e.candidate.bundleId) else { continue }
                 let meta = containerRoot(of: p).flatMap { containerMeta[$0] }
                 let c = Candidate(
                     path: p,
@@ -421,9 +421,12 @@ public enum Exporter {
     /// `/var/mobile/Containers/Data/Application/<UUID>/...` -> container root.
     private static func containerRoot(of rawPath: String) -> String? {
         let p = normalizePath(rawPath)
-        guard let r = p.range(of: "/Containers/Data/Application/") else { return nil }
-        let tail = p[r.upperBound...]
-        guard let uuid = tail.split(separator: "/").first.map(String.init), !uuid.isEmpty else { return nil }
-        return String(p[..<r.upperBound]) + uuid
+        for marker in ["/Containers/Data/Application/", "/Containers/Shared/AppGroup/"] {
+            guard let r = p.range(of: marker) else { continue }
+            let tail = p[r.upperBound...]
+            guard let uuid = tail.split(separator: "/").first.map(String.init), !uuid.isEmpty else { continue }
+            return String(p[..<r.upperBound]) + uuid
+        }
+        return nil
     }
 }

@@ -46,10 +46,236 @@ public final class Scanner: @unchecked Sendable {
         "admob", "unityads", "vungle", "applovin", "inmobi", "mopub", "adcolony",
         "kwad", "tencentad", "tencent_ad", "mediav", "sigmob", "mintegral", "chartboost",
         "googletagmanager", "campaign", "interstitial", "rewarded",
+        // 中国区常见开屏/聚合广告 SDK（对齐 Erosion-CN 内置词典）
+        "gromore", "topon", "anythink", "tradplus", "windad", "jadyun", "beizi",
+        "octopusad", "ubixad", "qumeng", "tanxad", "tanxsdk", "baidumobad",
+        "baidusplashad", "bdsplashad", "ttadsdk", "ttadsplashsimplecache",
+        "ksadcache", "ksad_cache", "csjadcache", "buadsdk", "gdtmobsdk",
+        "gdtadcache", "gdtnetcache", "startadimage", "preloadimagead",
+        "qq_ad_cache", "bd_ad_cache", "splashadsimplecache",
     ]
     static let weakKeywords: [String] = [
         "ad", "ads", "advert", "promo", "promotion", "banner", "sponsor", "popup",
         "market", "recommend",
+    ]
+
+
+    // MARK: - Curated per-app ad cache paths (ported from Erosion-CN appSpecificAdPaths)
+    // 只在该 App 容器确实存在对应路径时才收录，命中即视为广告缓存（score 100）。
+    static let appSpecificAdPaths: [String: [(relPath: String, zh: String)]] = [
+        "com.sina.weibo": [
+            ("Documents/wb_ad_cache", "微博开屏广告缓存"),
+            ("Library/Caches/wb_ad_cache", "微博开屏广告缓存"),
+            ("Documents/WBAdCache", "微博广告素材缓存"),
+            ("Library/Caches/WBAdCache", "微博广告素材缓存"),
+            ("Library/Caches/wbad_splash", "微博开屏素材"),
+        ],
+        "com.sina.weibolite": [
+            ("Documents/wb_ad_cache", "微博轻享版广告缓存"),
+            ("Library/Caches/wb_ad_cache", "微博轻享版广告缓存"),
+            ("Library/Caches/WBAdCache", "微博广告缓存"),
+        ],
+        "com.zhihu.ios": [
+            ("Library/Caches/ZHAdCache", "知乎开屏广告缓存"),
+            ("Library/Caches/ZHSplashAd", "知乎开屏广告"),
+            ("Documents/ZHAdCache", "知乎广告缓存"),
+            ("Library/Caches/LaunchAdCache", "知乎启动广告缓存"),
+        ],
+        "com.netease.cloudmusic": [
+            ("Library/Caches/NEAdCache", "网易云开屏广告缓存"),
+            ("Library/Caches/AdCache", "网易云广告缓存"),
+            ("Documents/AdCache", "网易云广告缓存"),
+        ],
+        "com.tencent.QQMusic": [
+            ("Library/Caches/QMAdCache", "QQ音乐开屏广告缓存"),
+            ("Documents/QMAdCache", "QQ音乐广告缓存"),
+            ("Library/Caches/TADCache", "腾讯广告缓存 (TAD)"),
+        ],
+        "tv.danmaku.bilianime": [
+            ("Library/Caches/SplashAd", "B站开屏广告缓存"),
+            ("Library/Caches/BiliSplashAd", "B站开屏广告"),
+            ("Documents/SplashAd", "B站开屏广告"),
+        ],
+        "com.bilibili.app.in": [
+            ("Library/Caches/SplashAd", "B站国际版开屏广告"),
+        ],
+        "com.xingin.discover": [
+            ("Library/Caches/XYAdCache", "小红书广告缓存"),
+            ("Library/Caches/XHSSplashAd", "小红书开屏广告"),
+        ],
+        "com.taobao.taobao4iphone": [
+            ("Documents/TBDocuments/bootImagebiz", "淘宝开屏启动配置 (bootImagebiz)"),
+            ("Documents/TBDocuments/bootImageDoc", "淘宝开屏启动缓存 (bootImageDoc)"),
+            ("Documents/TBDocuments/bootImagesDoc", "淘宝开屏启动缓存 (bootImagesDoc)"),
+            ("Library/Caches/TanxAd", "阿里妈妈 Tanx 广告"),
+            ("Library/Caches/TanxSDK", "阿里妈妈 Tanx SDK"),
+            ("Documents/SplashAd", "淘宝开屏广告"),
+        ],
+        "com.taobao.fleamarket": [
+            ("Library/Caches/TanxAd", "闲鱼 Tanx 广告缓存"),
+            ("Library/Caches/SplashAd", "闲鱼开屏广告"),
+        ],
+        "com.360buy.jdmobile": [
+            ("Library/Caches/startADImage", "京东开屏广告图片 (startADImage)"),
+            ("Library/Caches/JADYun", "京东直投广告 SDK"),
+            ("Library/Caches/JDAdSDK", "京东广告 SDK"),
+        ],
+        "com.jingdong.app.mall": [
+            ("Library/Caches/startADImage", "京东开屏广告图片 (startADImage)"),
+            ("Library/Caches/JADYun", "京东直投广告 SDK"),
+            ("Library/Caches/JDAdSDK", "京东广告 SDK"),
+        ],
+        "com.meituan.imeituan": [
+            ("Library/Caches/MTSplashAd", "美团开屏广告"),
+            ("Library/Caches/SplashAd", "美团开屏广告缓存"),
+        ],
+        "com.dianping.dpscope": [
+            ("Documents/splashes_new", "大众点评开屏广告 (splashes_new)"),
+            ("Library/Caches/DPSplashAd", "大众点评开屏广告"),
+            ("Library/Caches/SplashAd", "大众点评广告缓存"),
+        ],
+        "cn.10086.app": [
+            ("Library/DownloadCenter", "中国移动开屏与推广素材 (DownloadCenter)"),
+        ],
+        "com.tencent.live4iphone": [
+            ("Library/Caches/QAD/PreloadImageAdOrderCache", "腾讯视频 QAD 预加载广告"),
+            ("Library/Caches/QAD/QADWatchHistoryAdCache", "腾讯视频 QAD 历史广告缓存"),
+            ("Library/Caches/QAD/maxViewAdCacheFolderName", "腾讯视频 QAD 开屏闪屏广告"),
+            ("Library/Caches/TAD/PushAdPendantCache", "腾讯视频 TAD 挂件推送广告"),
+            ("Library/Caches/TADCache", "腾讯视频 TAD 广告缓存"),
+            ("Documents/TADCache", "腾讯视频 TAD 文档广告缓存"),
+        ],
+        "com.dragon.read": [
+            ("Documents/TTAdSplashSimpleCache", "番茄小说开屏广告缓存 (TTAdSplashSimpleCache)"),
+        ],
+        "ctrip.com": [
+            ("Library/Caches/LoadingImages", "携程开屏启动图缓存 (LoadingImages)"),
+        ],
+        "ctrip.wireless": [
+            ("Library/Caches/LoadingImages", "携程开屏启动图缓存 (LoadingImages)"),
+        ],
+        "com.autonavi.amap": [
+            ("Library/Caches/AmapSplashAd", "高德开屏广告"),
+            ("Library/Caches/SplashAd", "高德广告缓存"),
+        ],
+        "com.baidu.BaiduMobile": [
+            ("Library/Caches/BaiduMobAd", "百度百青藤广告"),
+            ("Library/Caches/BDAdCache", "百度开屏广告缓存"),
+        ],
+        "com.baidu.tieba": [
+            ("Library/Caches/BaiduMobAd", "贴吧百青藤广告"),
+            ("Library/Caches/TBAdCache", "贴吧广告缓存"),
+        ],
+        "com.baidu.netdisk": [
+            ("Library/Caches/BaiduMobAd", "网盘百青藤广告"),
+            ("Library/Caches/BDSplashAd", "网盘开屏广告"),
+        ],
+        "com.gemd.iting": [
+            ("Library/Caches/XMLYAdCache", "喜马拉雅广告缓存"),
+            ("Documents/XMLYAdCache", "喜马拉雅广告缓存"),
+        ],
+        "com.hupu.games": [
+            ("Library/Caches/HupuAdCache", "虎扑开屏广告"),
+        ],
+        "com.douban.frodo": [
+            ("Library/Caches/DoubanAdCache", "豆瓣开屏广告"),
+        ],
+        "com.cainiao.cnwireless": [
+            ("Library/Caches/com.pinterest.PINDiskCache.CNLaunchSplashFileDiskCache", "菜鸟开屏广告缓存 (CNLaunchSplash)"),
+        ],
+    ]
+
+
+    /// Exact lowercase folder-name -> Chinese ad SDK name (ported from Erosion-CN exactAdSDKMap).
+    static let exactAdSDKNames: [String: String] = [
+        "ksadsdk": "快手广告 SDK (KSAdSDK)",
+        "ksadcache": "快手广告缓存",
+        "ksad_cache": "快手广告缓存",
+        "com.kwad.sdk": "快手联盟 (Kwad)",
+        "kwadsdk": "快手联盟 SDK",
+        "buadsdk": "穿山甲广告 (BUAdSDK)",
+        "csjadsdk": "穿山甲广告 SDK",
+        "csjadcache": "穿山甲广告缓存",
+        "pangle_sdk": "穿山甲 Pangle SDK",
+        "panglesdk": "穿山甲 Pangle SDK",
+        "bytedancead": "字节广告缓存",
+        "ttadsdk": "字节穿山甲 (TTAdSDK)",
+        "pangolinad": "穿山甲广告 (Pangolin)",
+        "gromoread": "GroMore 聚合广告",
+        "gdtmobsdk": "腾讯优量汇 (GDTMobSDK)",
+        "gdt_splash": "优量汇开屏缓存",
+        "gdtsplash": "优量汇开屏缓存",
+        "gdtadcache": "优量汇广告缓存",
+        "gdtnetcache": "优量汇网络缓存",
+        "tadcache": "腾讯广告缓存 (TADCache)",
+        "tencentad": "腾讯广告缓存",
+        "qq_ad_cache": "腾讯广告缓存",
+        "ylhadsdk": "优量汇广告 SDK",
+        "baidumobad": "百度百青藤广告",
+        "bd_ad_cache": "百度广告缓存",
+        "baidusplashad": "百度开屏广告",
+        "bdsplashad": "开屏广告缓存 (BDSplashAd)",
+        "beizisdk": "倍孜开屏广告 (BeiZi)",
+        "beiziad": "倍孜广告缓存 (BeiZi)",
+        "octopusad": "章鱼广告 (OctopusAd)",
+        "jadyun": "京东直投广告 (JADYun)",
+        "jdadsdk": "京东广告 SDK",
+        "startadimage": "开屏广告图片缓存 (startADImage)",
+        "ttadsplashsimplecache": "穿山甲开屏广告缓存 (TTAdSplashSimpleCache)",
+        "sigmob": "Sigmob 广告 SDK",
+        "windadsdk": "Sigmob / WindAd",
+        "windad": "WindAd 广告缓存",
+        "anythinksdk": "TopOn 聚合广告 (AnyThink)",
+        "toponsdk": "TopOn 聚合广告 SDK",
+        "tradplus": "TradPlus 聚合广告",
+        "mintegral": "Mintegral 广告 SDK",
+        "mtgadcache": "Mintegral 广告缓存",
+        "tanxad": "阿里妈妈 Tanx 广告",
+        "tanxsdk": "阿里妈妈 Tanx SDK",
+        "sakuraad": "樱花广告 SDK",
+        "ubixad": "优比客思广告 (UbixAd)",
+        "qumengad": "趣盟广告 (QuMeng)",
+        "googlemobileads": "Google Mobile Ads",
+        "gadcache": "Google AdMob 缓存",
+        "unityads": "Unity Ads 缓存",
+        "unityadscache": "Unity Ads 缓存",
+        "vunglecache": "Vungle 广告缓存",
+        "vungle_cache": "Vungle 广告缓存",
+        "applovin": "AppLovin 广告缓存",
+        "chartboost": "Chartboost 广告缓存",
+        "inmobicache": "InMobi 广告缓存",
+        "ironsource": "ironSource 广告缓存",
+        "splashad": "开屏广告缓存",
+        "splashads": "开屏广告缓存",
+        "splashadcache": "开屏广告缓存",
+        "splash_ad": "开屏广告缓存",
+        "splash_ads": "开屏广告缓存",
+        "splashscreenad": "开屏广告缓存",
+        "launchad": "启动开屏广告",
+        "launchads": "启动开屏广告",
+        "launchadcache": "启动广告缓存",
+        "launch_ad": "启动广告缓存",
+        "xhlaunchadcache": "XHLaunchAd 开屏广告",
+        "xhlaunchad": "XHLaunchAd 开屏广告",
+        "jwlaunchad": "JWLaunchAd 开屏广告",
+        "openscreenad": "开屏广告目录",
+        "open_screen_ad": "开屏广告目录",
+        "adsplash": "开屏广告目录",
+        "adcache": "应用内广告缓存",
+        "adscache": "应用内广告缓存",
+        "ad_cache": "应用内广告缓存",
+        "ads_cache": "应用内广告缓存",
+        "advertisingcache": "广告缓存目录",
+        "startupad": "启动广告缓存",
+        "startupads": "启动广告缓存",
+        "bootad": "开机广告缓存",
+        "wb_ad_cache": "微博开屏广告缓存",
+        "wbadcache": "微博广告缓存",
+        "zhadcache": "知乎广告缓存",
+        "xyadcache": "小红书广告缓存",
+        "qmadcache": "QQ音乐广告缓存",
+        "xmlyadcache": "喜马拉雅广告缓存",
+        "com.pinterest.pindiskcache.cnlaunchsplashfilediskcache": "菜鸟开屏广告缓存 (CNLaunchSplash)",
     ]
 
     public init() {}
@@ -58,18 +284,32 @@ public final class Scanner: @unchecked Sendable {
     /// `containerRoots` is obtained from an escape-capable enumerator; on-device
     /// that's `/private/var/mobile/Containers/Data/Application/*` reached after
     /// consuming the sandbox extension token.
-    public func scan(containerRoots: [String], options: ScanOptions) -> [Candidate] {
+    public func scan(containerRoots: [String], options: ScanOptions,
+                     identity: AppIdentityMap? = nil) -> [Candidate] {
         var results: [Candidate] = []
         let total = containerRoots.count
         for (i, root) in containerRoots.enumerated() {
             if options.isCancelled() { break }
             options.progress(i, total, (root as NSString).lastPathComponent)
             autoreleasepool {
-                enumerateContainer(root: root, options: options, into: &results)
+                enumerateContainer(root: root, options: options, identity: identity, into: &results)
             }
         }
+        // 跨容器去重：同一路径只保留第一次命中（同一 App 多个容器出现相同相对路径时）。
+        var unique: [Candidate] = []
+        var seen = Set<String>()
+        for c in results where seen.insert(IdentityPath.normalize(c.path)).inserted {
+            unique.append(c)
+        }
+        // 排序：先按分数降序，再按应用名、路径，保证结果页分组稳定。
         options.progress(total, total, "done")
-        return results.sorted { $0.score > $1.score }
+        return unique.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            let an = a.appName ?? a.bundleId ?? ""
+            let bn = b.appName ?? b.bundleId ?? ""
+            if an != bn { return an < bn }
+            return a.path < b.path
+        }
     }
 
     // MARK: - Traversal
@@ -110,12 +350,50 @@ public final class Scanner: @unchecked Sendable {
         return out
     }
 
-    private func enumerateContainer(root: String, options: ScanOptions, into out: inout [Candidate]) {
+    private func enumerateContainer(root: String, options: ScanOptions,
+                                    identity: AppIdentityMap?,
+                                    into out: inout [Candidate]) {
         // Identity resolved once per container (was re-read per candidate dir).
-        let bundleId = Locate.bundleId(forContainer: root)
-        let appName = Locate.appName(forContainer: root)
+        // Priority: CSStore map (bulk, no per-container permission needed) ->
+        // xattr / metadata plist -> Library/Preferences filename heuristic.
+        var bundleId = identity?.bundleId(forContainer: root)
+        if bundleId == nil { bundleId = Locate.bundleId(forContainer: root) }
+        var appName: String? = nil
+        if let bid = bundleId, !bid.isEmpty {
+            appName = identity?.displayName(forBundle: bid)
+                ?? AppIdentityLookup.launchServicesName(for: bid)
+                ?? AppIdentityLookup.builtInDisplayName(bid)
+                ?? Locate.displayName(forBundle: bid)
+        }
+        if appName == nil { appName = Locate.appName(forContainer: root) }
 
         var count = 0
+        let normalizedRoot = IdentityPath.normalize(root)
+        var emitted = Set<String>()
+        func normalized(_ p: String) -> String { IdentityPath.normalize(p) }
+
+        /// 逐 App 定制路径（对齐 Erosion-CN appSpecificAdPaths）：仅在路径确实存在时收录。
+        if let bid = bundleId, !bid.isEmpty, let specs = Self.appSpecificAdPaths[bid] {
+            for spec in specs {
+                if options.isCancelled() { return }
+                let full = (root as NSString).appendingPathComponent(spec.relPath)
+                var st = stat()
+                guard lstat(full, &st) == 0 else { continue }
+                let fmt = st.st_mode & S_IFMT
+                let isDir = fmt == S_IFDIR
+                guard isDir || fmt == S_IFREG else { continue }
+                let key = normalized(full)
+                guard emitted.insert(key).inserted else { continue }
+                let (fc, bytes, samples) = isDir ? shallowStats(full) : (1, Int64(st.st_size), [])
+                out.append(Candidate(
+                    path: full, kind: isDir ? .directory : .file,
+                    bundleId: bid, appName: appName,
+                    score: 100, reasons: ["app-specific ad cache: \(spec.zh) (\(spec.relPath))"],
+                    fileCount: fc, totalBytes: bytes, sampleNames: samples
+                ))
+            }
+        }
+
         var stack: [(path: String, depth: Int)] = [(root, 0)]
         while let item = stack.popLast() {
             if count >= options.maxEntriesPerContainer || options.isCancelled() { return }
@@ -125,9 +403,13 @@ public final class Scanner: @unchecked Sendable {
                 count += 1
                 guard e.isDirectory else { continue }
                 let p = item.path + "/" + e.name
+                let key = normalized(p)
+                // 逐 App 定制路径已收录的目录不再按启发式重复登记。
+                if emitted.contains(key) { continue }
                 let (score, reasons) = scoreDirectory(name: e.name, path: p)
                 if score >= 40 {
                     let (fc, bytes, samples) = shallowStats(p)
+                    emitted.insert(key)
                     out.append(Candidate(
                         path: p, kind: .directory,
                         bundleId: bundleId, appName: appName,
@@ -142,6 +424,7 @@ public final class Scanner: @unchecked Sendable {
                 }
             }
         }
+        _ = normalizedRoot
     }
 
     private func shallowStats(_ dir: String) -> (Int, Int64, [String]) {
@@ -190,7 +473,42 @@ public final class Scanner: @unchecked Sendable {
         return out
     }
 
+    /// Erosion-CN `splitBoundaryTokens`：按分隔符 + camelCase 边界切分，不做子串匹配。
+    static func boundaryTokens(of raw: String) -> [String] {
+        var tokens: [String] = []
+        var cur = ""
+        let scalars = Array(raw.unicodeScalars)
+        for i in scalars.indices {
+            let s = scalars[i]
+            if s == "_" || s == "-" || s == "." || s == " " {
+                if !cur.isEmpty { tokens.append(cur.lowercased()); cur.removeAll(keepingCapacity: true) }
+                continue
+            }
+            let isUpper = s.value >= 65 && s.value <= 90
+            if isUpper && !cur.isEmpty {
+                let prev = scalars[i - 1]
+                let prevLower = prev.value >= 97 && prev.value <= 122
+                let nextLower = (i + 1 < scalars.count) && (scalars[i + 1].value >= 97 && scalars[i + 1].value <= 122)
+                if prevLower || nextLower {
+                    tokens.append(cur.lowercased())
+                    cur.removeAll(keepingCapacity: true)
+                }
+            }
+            cur.unicodeScalars.append(s)
+        }
+        if !cur.isEmpty { tokens.append(cur.lowercased()) }
+        return tokens
+    }
+
     private func scoreDirectory(name: String, path: String) -> (Int, [String]) {
+        let lower = name.lowercased()
+        // Never flag Apple/system runtime cache names as ad folders
+        // (SplashBoard / WebKit / Snapshots ...): locking those breaks apps.
+        if Locker.protectedDirectoryNames.contains(lower) { return (0, []) }
+        // Erosion-CN 精确词典：已知广告 SDK / 缓存目录名，直接给最高分。
+        if let exact = Self.exactAdSDKNames[lower] {
+            return (100, ["known ad SDK/cache folder: \(exact)"])
+        }
         let rel = path.lowercased()
         let toks = Self.tokens(of: name)
         var score = 0
@@ -201,6 +519,16 @@ public final class Scanner: @unchecked Sendable {
             toks.contains { $0 == k || $0.hasPrefix(k) || $0.hasSuffix(k) }
         }) {
             score += 70; reasons.append("name contains strong ad keyword '\(k)'")
+        }
+        // Erosion-CN 边界 token 规则：name 含独立 ad/ads + 修饰词
+        // (sdk/splash/launch/cache/banner/interstitial/mob) 时也判为广告目录。
+        if score == 0 {
+            let boundary = Self.boundaryTokens(of: name)
+            let hasAd = boundary.contains("ad") || boundary.contains("ads")
+            let mods: Set<String> = ["sdk", "splash", "launch", "cache", "banner", "interstitial", "mob"]
+            if hasAd, boundary.contains(where: { mods.contains($0) }) {
+                score += 60; reasons.append("boundary token rule: ad/ads + ad modifier")
+            }
         }
         if let k = Self.weakKeywords.first(where: { toks.contains($0) }) {
             score += 35; reasons.append("name matches weak ad keyword '\(k)'")
@@ -219,68 +547,128 @@ public enum Locate {
     public static func bundleId(forContainer root: String) -> String? { bundleIdLookup(root) }
     public static func appName(forContainer root: String) -> String? { appNameLookup(root) }
 
-    /// Load the container metadata plist without the deprecated NSDictionary(contentsOfFile:).
-    private static func readMetadataPlist(_ container: String) -> [String: Any]? {
-        let path = (container as NSString).appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
-        return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+    /// Diagnostics from the last xattr attempt (batch containers only); shown in scan log.
+    nonisolated(unsafe) public static var lastXattrError: String = ""
+
+    private static func pathVariants(_ container: String) -> [String] {
+        let norm = IdentityPath.normalize(container)
+        var out: [String] = []
+        out.append(container)
+        if norm != container { out.append(norm) }
+        let priv = IdentityPath.privateVar(norm)
+        if priv != norm { out.append(priv) }
+        return out
     }
 
-    /// Bundle identifier from the container's extended attribute.
-    /// Works without permission to read the container root's metadata plist
-    /// (the sandbox token only covers `Library/Caches`, part 3):
-    ///   * iOS < 27.2: xattr "com.apple.containermanager.identifier" -> plain bundle id
-    ///   * iOS >= 27.2: xattr "com.apple.containermanager.identity" -> multi-line record
-    ///     containing "identifier: <bundle id>"
-    ///
-    /// Improvements over the `getBIDFromXattr` reference implementation:
-    ///   * two-phase `getxattr` (query size, then allocate) so long values are never
-    ///     silently truncated by a fixed 512-byte buffer
-    ///   * scans all lines for `identifier:` instead of assuming the last line holds it
-    ///   * trims whitespace / NUL padding before returning
-    public static func xattrBundleId(container: String) -> String? {
-        let os = ProcessInfo.processInfo.operatingSystemVersion
-        let useIdentity = os.majorVersion > 27 || (os.majorVersion == 27 && os.minorVersion >= 2)
-        let key = useIdentity ? "com.apple.containermanager.identity"
-                              : "com.apple.containermanager.identifier"
-        let size = container.withCString { path in getxattr(path, key, nil, 0, 0, 0) }
+    private static func looksLikeBundleId(_ s: String) -> Bool {
+        guard s.count >= 3, s.count <= 200, s.contains("."), !s.hasPrefix(".") else { return false }
+        for c in s.unicodeScalars {
+            let ok = (c.value >= 48 && c.value <= 57) || (c.value >= 65 && c.value <= 90)
+                || (c.value >= 97 && c.value <= 122) || c.value == 46 || c.value == 45 || c.value == 95
+            if !ok { return false }
+        }
+        return true
+    }
+
+    private static func value(fromIdentityRecord str: String) -> String? {
+        // iOS >= 27.2 format: multi-line record containing "identifier: <bundle id>"
+        if let line = str.split(separator: "\n").last(where: { $0.contains("identifier:") }) {
+            let bid = line.replacingOccurrences(of: "identifier:", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if looksLikeBundleId(bid) { return bid }
+        }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return looksLikeBundleId(trimmed) ? trimmed : nil
+    }
+
+    private static func xattrValue(_ path: String, key: String) -> String? {
+        // two-phase getxattr so long values are never truncated by a fixed buffer.
+        let size = path.withCString { p in getxattr(p, key, nil, 0, 0, 0) }
         guard size > 0, size <= 64 * 1024 else { return nil }
         var buf = [CChar](repeating: 0, count: size + 1)
-        let len = container.withCString { path in
+        let len = path.withCString { p in
             buf.withUnsafeMutableBufferPointer { b in
-                getxattr(path, key, b.baseAddress, b.count - 1, 0, 0)
+                getxattr(p, key, b.baseAddress, b.count - 1, 0, 0)
             }
         }
         guard len > 0 else { return nil }
-        let str = String(cString: buf)
-        if useIdentity {
-            // 取最后一条包含 "identifier:" 的记录，兼容末尾附带其它字段的情况。
-            guard let line = str.split(separator: "\n")
-                .last(where: { $0.contains("identifier:") }) else { return nil }
-            let bid = line.replacingOccurrences(of: "identifier:", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return bid.isEmpty ? nil : bid
-        }
-        let bid = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        return bid.isEmpty ? nil : bid
+        return String(cString: buf)
     }
 
-    /// Read the bundle identifier from a data container:
-    ///   1) container xattr (needs no container-root read permission; verified across
-    ///      upstream worse_query / Erosion / Filos)
-    ///   2) fallback to `<container>/.com.apple.mobile_container_manager.metadata.plist`
+    /// Bundle id from container extended attributes. Tries both path spellings
+    /// (/var vs /private/var) and both xattr generations; returns nil silently
+    /// when the sandbox blocks xattr reads or the attribute is absent.
+    public static func xattrBundleId(container: String) -> String? {
+        let keys = ["com.apple.containermanager.identifier", "com.apple.containermanager.identity"]
+        var lastErrno: Int32 = 0
+        for path in pathVariants(container) {
+            for key in keys {
+                if let raw = xattrValue(path, key: key) {
+                    if let bid = value(fromIdentityRecord: raw) { return bid }
+                } else {
+                    lastErrno = errno
+                }
+            }
+        }
+        if lastErrno != 0 { lastXattrError = "errno \(lastErrno)" }
+        return nil
+    }
+
+    private static func readMetadataPlist(_ container: String) -> [String: Any]? {
+        let file = ".com.apple.mobile_container_manager.metadata.plist"
+        for root in pathVariants(container) {
+            let path = (root as NSString).appendingPathComponent(file)
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { continue }
+            if let dict = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] {
+                return dict
+            }
+        }
+        return nil
+    }
+
+    /// Bundle identifier from a data container: xattr -> metadata plist -> Preferences filename.
     public static func metadataIdentifier(container: String) -> String? {
         if let bid = xattrBundleId(container: container) { return bid }
-        guard let dict = readMetadataPlist(container) else { return nil }
-        return dict["MCMMetadataIdentifier"] as? String
+        if let dict = readMetadataPlist(container),
+           let bid = dict["MCMMetadataIdentifier"] as? String,
+           !bid.isEmpty {
+            return bid
+        }
+        return bundleIdFromFilenames(container: container)
     }
 
-    /// Display name when the container metadata carries an embedded Info.plist.
+    /// Last-resort heuristic verified by worse_finder: third-party apps store
+    /// Library/Preferences/<bundleid>.plist and Saved Application State entries.
+    public static func bundleIdFromFilenames(container: String) -> String? {
+        let pref = (container as NSString).appendingPathComponent("Library/Preferences")
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: pref) {
+            for n in names where n.hasSuffix(".plist") && !n.hasPrefix(".") && !n.hasPrefix("com.apple.") {
+                let bid = String(n.dropLast(6))
+                if looksLikeBundleId(bid) { return bid }
+            }
+        }
+        let saved = (container as NSString).appendingPathComponent("Library/Saved Application State")
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: saved) {
+            for n in names where n.hasSuffix(".savedState") {
+                let bid = String(n.dropLast(11))
+                if looksLikeBundleId(bid) { return bid }
+            }
+        }
+        return nil
+    }
+
+    /// Display name carried inside the container metadata plist (rarely readable).
     public static func displayName(container: String) -> String? {
         guard let dict = readMetadataPlist(container) else { return nil }
         guard let data = dict["MCMMetadataInfoPlist"] as? Data,
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
               let info = plist as? [String: Any] else { return nil }
         return (info["CFBundleDisplayName"] ?? info["CFBundleName"]) as? String
+    }
+
+    /// Display name for a known bundle id: LaunchServices -> built-in table.
+    public static func displayName(forBundle bundleId: String) -> String? {
+        AppIdentityLookup.launchServicesName(for: bundleId)
+            ?? AppIdentityLookup.builtInDisplayName(bundleId)
     }
 }
