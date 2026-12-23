@@ -21,6 +21,8 @@ private enum CachedSystemInfo {
     }()
     static let appVersion: String =
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+    static let appBuild: String =
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
 }
 
 private func appVersionText() -> String {
@@ -103,18 +105,56 @@ struct ContentView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        TabView(selection: $model.selectedTab) {
-            ScanView()
-                .tabItem {
-                    Label("扫描", systemImage: "house")
+        // 0.2.8：启动加载期不再把空日志窗晾在首屏，而是显示一张安静的启动卡
+        // （应用图标 + 名称 + 进度指示），加载完成后平滑交叉淡入到正常 TabView。
+        ZStack {
+            if model.booting {
+                LaunchLoadingView()
+                    .transition(.opacity)
+            } else {
+                TabView(selection: $model.selectedTab) {
+                    ScanView()
+                        .tabItem {
+                            Label("扫描", systemImage: "house")
+                        }
+                        .tag(0)
+                    ListView()
+                        .tabItem {
+                            Label("结果", systemImage: "list.bullet")
+                        }
+                        .tag(1)
                 }
-                .tag(0)
-            ListView()
-                .tabItem {
-                    Label("结果", systemImage: "list.bullet")
-                }
-                .tag(1)
+                .transition(.opacity)
+            }
         }
+        .animation(.easeInOut(duration: 0.28), value: model.booting)
+    }
+}
+
+/// 0.2.8：启动加载外壳——把“加载本地数据”的过程做得干净、有一致的设计感。
+struct LaunchLoadingView: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "shield.lefthalf.filled")
+                .font(.system(size: 34, weight: .semibold))
+                .foregroundStyle(.tint)
+                .frame(width: 68, height: 68)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color(.secondarySystemFill))
+                )
+            Text("AdSlayer")
+                .font(.title3.weight(.semibold))
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在加载本地数据…")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
     }
 }
 
@@ -165,49 +205,117 @@ enum ConfirmAlert {
     }
 }
 
-// MARK: - 日志窗口（Erosion LogView 结构 + 单行裁切）
+// MARK: - 日志窗口（同行机型/系统 + 自检状态 + [tag] 审计日志）
+
+/// 0.2.8：历史记录删除统一走「禁动画事务」。
+/// 旧版直接删行时，iOS 26 的 insetGrouped List 会在行快照（残留的左滑位移 + 毛玻璃模糊）
+/// 上叠加下方行的上推动画，出现重叠 / 虚化；关掉这次增删动画后行瞬时消失、列表瞬时重排。
+func deleteWithoutAnimation(_ work: () -> Void) {
+    var t = Transaction()
+    t.disablesAnimations = true
+    withTransaction(t) { work() }
+}
+
+/// 日志窗顶部环境行（0.2.8）：**第一行手机型号 + 系统版本同一行**（`iPhone18,4 · iOS 26.5.1`），
+/// 第二行只显示「当前环境已就绪……」这类环境状态，不显示软件版本、AdSlayer 字样、
+/// CPU/内存/组、状态/条数等任何杂项——整个窗口只留一块统一终端。
+struct LogEnvironment: Equatable {
+    let deviceLine: String
+    let state: String
+
+    init(state: String = RuntimeState.probing) {
+        deviceLine = deviceModelIdentifier() + " · iOS " + UIDevice.current.systemVersion
+        self.state = state
+    }
+
+    /// 就绪绿、自检中蓝、未就绪红，只给第二行上色，不添加额外文字。
+    var stateColor: Color {
+        if state == RuntimeState.ready { return .green }
+        if state == RuntimeState.probing { return .accentColor }
+        if state == RuntimeState.notInjected { return .red }
+        return .secondary
+    }
+}
+
+/// 0.2.8：抬头第二行由**真实启动预检**决定，不再硬编码「已就绪」。
+/// 打开 App 后 `AppModel.runBootProbe()` 做一次轻量环境自检（不深入扫描），
+/// 期间显示「当前环境检测中……」，确认漏洞/容器可用后才切到「当前环境已就绪……」。
+enum RuntimeState {
+    static let ready = "当前环境已就绪……"
+    static let probing = "当前环境检测中……"
+    static let notInjected = "当前环境未就绪"
+}
 
 /// Erosion `LogView` 的终端窗：放在首页 List Section 里，由 `TerminalPlatter` 给固定高度、
-/// 圆角与系统填充底板。每行严格只显示一条日志且不换行：超长内容向右延伸并被右缘裁切。
+/// 圆角与系统填充底板。
+/// 0.2.8 结构：顶部两行（机型 · 系统版本 / 自检状态）+ `[tag]` 审计日志滚动区；
+/// 整个窗口是一块统一终端，不做灰底横幅/分隔线。每行严格只显示一条日志且不换行：
+/// 超长内容向右延伸并被右缘裁切。
 /// `Equatable` 让进度刷新（日志数组不变）时跳过整个窗口重排。
 struct LogWindow: View, Equatable {
     let entries: [LogEntry]
+    let env: LogEnvironment
+
+    /// Yoson 风格：日志从顶部开始逐行向下排（不再 `margin-top:auto` 压到底部）；
+    /// 底部哨兵只给「新日志到达时无动画滚到末尾」当锚点，不改起始位置。
+    static let bottomID = "adslayer-log-bottom"
 
     static func == (lhs: LogWindow, rhs: LogWindow) -> Bool {
-        lhs.entries == rhs.entries
+        lhs.entries == rhs.entries && lhs.env == rhs.env
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    if entries.isEmpty {
-                        Text("[*] 等待操作… 开始扫描后运行日志会在这里逐行出现")
-                            .font(.system(size: 10, weight: .regular, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    } else {
-                        ForEach(entries) { entry in
-                            Text(entry.text)
-                                .font(.system(size: 10, weight: .regular, design: .monospaced))
-                                .foregroundStyle(entry.text.hasPrefix("ERROR") || entry.text.hasPrefix("错误")
-                                                 ? Color.red : Color.primary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .textSelection(.enabled)
-                                .id(entry.id)
-                        }
-                    }
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 0) {
+            // 0.2.8：整个日志窗是一个统一终端——第一行手机型号 + 系统版本（同一行），
+            // 第二行只写当前环境是否就绪；不显示软件版本，不做灰底横幅 + 分隔线或
+            // CPU/内存/组、状态/条数杂项。
+            VStack(alignment: .leading, spacing: 3) {
+                Text(env.deviceLine)
+                Text(env.state)
+                    .foregroundStyle(env.stateColor)
             }
-            .clipShape(RoundedRectangle(cornerRadius: terminalRad))
-            .onAppear { scrollToBottom(proxy) }
-            // 观察最后一条的 id 而不是 count：日志达到 300 条上限后 count 不再变化，
-            // 但新日志仍应把窗口滚到底部。
-            .onChange(of: entries.last?.id) { _ in scrollToBottom(proxy) }
+            .font(.system(size: 10, weight: .regular, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    // LazyVStack → VStack。日志最多 300 条单行小字，一次性布局开销可接受；
+                    // 避开「LazyVStack + withAnimation(scrollTo)」在 iOS 26 上的
+                    // AttributeGraph 布局崩溃（旧版扫描完成时闪退的根因）。
+                    VStack(alignment: .leading, spacing: 3) {
+                        // 0.2.8：去掉「准备就绪，点开始扫描后日志会逐行下翻」这类提示文案。
+                        // 打开 App 时启动预检会立刻往这里写 `[boot]/[auth]/[leak]/[ok]` 日志，
+                        // 窗口不再有空态句子。
+                        if !entries.isEmpty {
+                            ForEach(entries) { entry in
+                                Text(Self.displayText(entry.text))
+                                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                                    .foregroundStyle(Self.color(for: entry))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        Color.clear
+                            .frame(height: 1)
+                            .id(Self.bottomID)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 1)
+                    .padding(.bottom, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: terminalRad))
+                .onAppear { scrollToBottom(proxy) }
+                // 0.2.8：进度是逐行追加的短日志，观察最后一条的 id：
+                // 每来一行都无动画滚到哨兵行，保证日志窗口始终能看到最新检测位置。
+                .onChange(of: entries.last?.id) { _ in scrollToBottom(proxy) }
+            }
         }
         .contextMenu {
             Button {
@@ -218,10 +326,30 @@ struct LogWindow: View, Equatable {
         }
     }
 
+    /// 0.2.8：日志窗里的每行必须短，不能被右缘裁掉一截——超过 32 字就截断加省略号。
+    /// 落盘的日志历史仍保留完整原文，只有显示层做裁切。
+    static func displayText(_ text: String) -> String {
+        text.count > 32 ? String(text.prefix(31)) + "…" : text
+    }
+
+    /// 0.2.8：日志配色按 `[tag]` 前缀分流（审计终端风格）——
+    /// 失败红、探测/扫描/授权青蓝、完成绿、其余主色。
+    static func color(for entry: LogEntry) -> Color {
+        let t = entry.text
+        if t.hasPrefix("[fail]") || t.hasPrefix("[err]") || t.hasPrefix("ERROR")
+            || t.hasPrefix("错误") { return .red }
+        if t.hasPrefix("[leak]") || t.hasPrefix("[scan]") || t.hasPrefix("[probe]")
+            || t.hasPrefix("[auth]") { return .accentColor }
+        if t.hasPrefix("[ok]") || t.hasPrefix("[done]") || t.hasPrefix("完成") { return .green }
+        return .primary
+    }
+
+    /// 不再用 `withAnimation { proxy.scrollTo(...) }`：旧写法在扫描完成瞬间
+    /// （Section 从进度条切回按钮、日志同时追加多行）会触发 SwiftUI `AttributeGraph`
+    /// 崩溃。改为无动画 + 下一轮主循环再滚，等布局稳定后再定位。
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        guard let last = entries.last else { return }
-        withAnimation(.easeOut(duration: 0.15)) {
-            proxy.scrollTo(last.id, anchor: .bottom)
+        DispatchQueue.main.async {
+            proxy.scrollTo(Self.bottomID, anchor: .bottom)
         }
     }
 }
@@ -252,7 +380,9 @@ struct SessionLogSection: View {
                             .padding(.vertical, 3)
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button("删除", role: .destructive) { model.deleteLogSession(session) }
+                        Button("删除", role: .destructive) {
+                            deleteWithoutAnimation { model.deleteLogSession(session) }
+                        }
                         if let url = session.fileURL {
                             Button {
                                 LogArchive.share(url)
@@ -294,28 +424,25 @@ struct ReportHistorySection: View {
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 HStack(spacing: 0) {
+                    // 只留左减号 + 右加号；当前份数只在上方标题里显示一次，中间不再放数字。
                     Button {
                         model.maxReportHistory = max(1, model.maxReportHistory - 1)
                     } label: {
                         Image(systemName: "minus")
                             .font(.body.weight(.medium))
-                            .frame(width: 42, height: 30)
+                            .frame(width: 44, height: 32)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .disabled(model.maxReportHistory <= 1)
                     .accessibilityLabel("减少保留份数")
 
-                    Text("\(model.maxReportHistory)")
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                        .frame(minWidth: 30)
-
                     Button {
                         model.maxReportHistory = min(50, model.maxReportHistory + 1)
                     } label: {
                         Image(systemName: "plus")
                             .font(.body.weight(.medium))
-                            .frame(width: 42, height: 30)
+                            .frame(width: 44, height: 32)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
@@ -345,7 +472,9 @@ struct ReportHistorySection: View {
                     }
                     .buttonStyle(.plain)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button("删除", role: .destructive) { model.deleteReportHistory(item) }
+                        Button("删除", role: .destructive) {
+                            deleteWithoutAnimation { model.deleteReportHistory(item) }
+                        }
                         Button {
                             ScanArchive.share(item)
                         } label: {
@@ -464,44 +593,25 @@ struct ScanView: View {
     @State private var showSettings = false
     @State private var confirmRespring = false
 
-    private var fraction: Double {
-        min(1, Double(model.progress.done) / Double(max(model.progress.total, 1)))
-    }
-
-    private var statusLine: String {
-        "v\(appVersionText()) · iOS \(UIDevice.current.systemVersion) (\(deviceModelIdentifier())) · \(model.status)"
-    }
+    /// 日志窗顶部两行：机型 · 系统版本 / 当前环境状态。
+    private var logEnvironment: LogEnvironment { LogEnvironment(state: model.runtimeState) }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    LogWindow(entries: model.logs).equatable()
+                    LogWindow(entries: model.logs, env: logEnvironment).equatable()
                         .modifier(TerminalPlatter())
                 } header: {
                     HeaderLabel("日志", symbol: "apple.terminal")
-                } footer: {
-                    Text(statusLine)
-                        .font(.caption2)
-                        .lineLimit(1)
                 }
 
                 Section {
                     if model.scanning {
+                        // 0.2.8：不再把进度画成按钮上的绿色胶囊，也不放小小的「✕ 取消」提示。
+                        // 进度全部交给日志窗里逐行下翻的短日志；这里只留一个清楚的行按钮用于取消。
                         Button("取消扫描") { model.cancelScan() }
-                        VStack(alignment: .leading, spacing: 8) {
-                            ProgressView(value: fraction)
-                            if !model.progress.current.isEmpty {
-                                Text(model.progress.current)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Text("\(model.progress.done)/\(model.progress.total)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 4)
+                            .foregroundStyle(.red)
                     } else {
                         Button("开始扫描") {
                             model.startScan(depth: ScanDepth(rawValue: scanDepthRaw) ?? .deep)
@@ -578,7 +688,6 @@ struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("adslayer.scanDepth") private var scanDepthRaw = ScanDepth.deep.rawValue
-    @State private var showClearConfirm = false
     @State private var confirmClearHistory = false
     @State private var confirmClearReports = false
 
@@ -589,29 +698,29 @@ struct SettingsView: View {
                 SessionLogSection(confirmClearAll: $confirmClearHistory)
 
                 Section {
-                    Picker("扫描深度", selection: $scanDepthRaw) {
-                        ForEach(ScanDepth.allCases, id: \.rawValue) { d in
-                            Text(d.title).tag(d.rawValue)
+                    // 旧版布局（用户要求做回去）：一行「扫描模式」+ 右侧三个分段按钮，
+                    // 下面才是当前模式的说明；不再把分段控件单独占满整行。
+                    HStack(spacing: 10) {
+                        Text("扫描模式")
+                            .font(.body)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        Picker("", selection: $scanDepthRaw) {
+                            ForEach(ScanDepth.allCases, id: \.rawValue) { d in
+                                Text(d.title).tag(d.rawValue)
+                            }
                         }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 200)
+                        .disabled(model.scanning)
                     }
-                    .pickerStyle(.segmented)
-                    .disabled(model.scanning)
                 } header: {
                     HeaderLabel("扫描选项", symbol: "magnifyingglass")
                 } footer: {
+                    // 0.2.8：模式说明放到卡片外面下方（Section footer），浅灰小字，不占白框内一行。
                     Text("\((ScanDepth(rawValue: scanDepthRaw) ?? .deep).summary)\n深度 = 目录下钻层数（Library/Caches/xxx 是第 3 层）。")
-                }
-
-                Section {
-                    Button("拷贝当前日志") {
-                        UIPasteboard.general.string = model.logs.map(\.text).joined(separator: "\n")
-                        model.appendLog("已拷贝当前运行日志")
-                    }
-                    Button("清空当前日志", role: .destructive) {
-                        showClearConfirm = true
-                    }
-                } header: {
-                    HeaderLabel("当前运行日志", symbol: "doc.on.doc")
                 }
 
                 Section {
@@ -628,6 +737,9 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            // 0.2.8：删除历史时不让 List 给「行消失 / 下方行上推」做隐式动画（重叠、虚化的来源）。
+            .animation(nil, value: model.sessions)
+            .animation(nil, value: model.reportHistory)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -637,26 +749,19 @@ struct SettingsView: View {
                     }
                 }
             }
-            .onChange(of: showClearConfirm) { want in
-                guard want else { return }
-                showClearConfirm = false
-                ConfirmAlert.present(title: "清空当前运行日志？",
-                                     message: "只清空首页日志窗口的当前显示；已保存的日志历史文件会保留。",
-                                     confirmTitle: "清空") { model.clearLogs() }
-            }
             .onChange(of: confirmClearHistory) { want in
                 guard want else { return }
                 confirmClearHistory = false
                 ConfirmAlert.present(title: "删除全部历史日志？",
                                      message: "会永久删除 Documents/Logs 里的全部日志文件，无法恢复。当前运行日志不受影响。",
-                                     confirmTitle: "全部删除") { model.deleteAllLogSessions() }
+                                     confirmTitle: "全部删除") { deleteWithoutAnimation { model.deleteAllLogSessions() } }
             }
             .onChange(of: confirmClearReports) { want in
                 guard want else { return }
                 confirmClearReports = false
                 ConfirmAlert.present(title: "删除全部历史扫描清单？",
                                      message: "会永久删除 Documents/Reports 里的全部历史清单，无法恢复；当前已显示的结果不会清空。",
-                                     confirmTitle: "全部删除") { model.deleteAllReportHistory() }
+                                     confirmTitle: "全部删除") { deleteWithoutAnimation { model.deleteAllReportHistory() } }
             }
         }
     }

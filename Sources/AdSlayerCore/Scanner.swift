@@ -51,6 +51,7 @@ public enum ScanDepth: String, CaseIterable, Sendable {
         }
     }
 
+    /// 三个模式的简短介绍（设置页分段控件下方的说明按当前选择显示）。
     public var summary: String {
         switch self {
         case .fast: return "4 层 · 每容器 4000 项（最快，日常够用）"
@@ -610,7 +611,13 @@ public enum Locate {
     public static func appName(forContainer root: String) -> String? { appNameLookup(root) }
 
     /// Diagnostics from the last xattr attempt (batch containers only); shown in scan log.
-    nonisolated(unsafe) public static var lastXattrError: String = ""
+    /// 并发扫描时多个 worker 同时写诊断串，必须加锁（Swift String 非原子，并发写会踩内存）。
+    nonisolated(unsafe) public static var lastXattrError: String {
+        get { diagLock.lock(); defer { diagLock.unlock() }; return _lastXattrError }
+        set { diagLock.lock(); _lastXattrError = newValue; diagLock.unlock() }
+    }
+    nonisolated(unsafe) private static var _lastXattrError: String = ""
+    nonisolated(unsafe) private static let diagLock = NSLock()
 
     private static func pathVariants(_ container: String) -> [String] {
         let norm = IdentityPath.normalize(container)
@@ -694,11 +701,28 @@ public enum Locate {
     /// directly under the app's own sandbox (e.g. other apps' containers).
     /// Protected by a lock: scan workers read it concurrently, the app layer writes it.
     nonisolated(unsafe) public static var mintAccess: ((String) -> (() -> Void)?)? {
-        get { mintLock.lock(); defer { mintLock.unlock() }; return _mintAccess }
-        set { mintLock.lock(); _mintAccess = newValue; mintLock.unlock() }
+        get { mintLock.lock(); defer { mintLock.unlock() }; return _mintAccess?.fn }
+        set { mintLock.lock(); _mintAccess = newValue.map { (id: UUID(), fn: $0) }; mintLock.unlock() }
     }
-    nonisolated(unsafe) private static var _mintAccess: ((String) -> (() -> Void)?)? = nil
+    nonisolated(unsafe) private static var _mintAccess: (id: UUID, fn: (String) -> (() -> Void)?)? = nil
     nonisolated(unsafe) private static let mintLock = NSLock()
+
+    /// 0.2.8：带令牌的安装 / 卸载。扫描结束时清理自己的令牌；若期间已有新扫描
+    /// 装上新的钩子（id 不同），旧清理不会把它误清成 nil。
+    @discardableResult
+    public static func installMintAccess(_ fn: @escaping (String) -> (() -> Void)?) -> UUID {
+        let id = UUID()
+        mintLock.lock()
+        _mintAccess = (id: id, fn: fn)
+        mintLock.unlock()
+        return id
+    }
+
+    public static func clearMintAccess(_ id: UUID) {
+        mintLock.lock()
+        if _mintAccess?.id == id { _mintAccess = nil }
+        mintLock.unlock()
+    }
 
     private static func readMetadataPlist(_ container: String) -> [String: Any]? {
         let file = ".com.apple.mobile_container_manager.metadata.plist"

@@ -55,10 +55,18 @@ final class ScanCollectBox: @unchecked Sendable {
 
 /// One timestamped log line, so the log panel can show each entry as a
 /// separate dated row instead of a wall of undifferentiated text.
+/// 0.2.8：`text` 改为可变，用于底部「实时进度行」原位刷新（同一个 id 改文案，不追加刷屏）。
 struct LogEntry: Identifiable, Equatable, Sendable {
-    let id = UUID()
+    let id: UUID
     let time: Date
-    let text: String
+    var text: String
+
+    init(id: UUID = UUID(), time: Date = Date(), text: String) {
+        self.id = id
+        self.time = time
+        self.text = text
+    }
+
     /// 列表里显示的时间：精确到秒（时间本身就是这一条日志的名字）。
     var timeText: String { logTimeFormatter.string(from: time) }
 }
@@ -118,7 +126,7 @@ final class AppModel: ObservableObject {
     /// 自定义历史扫描清单保留份数（1–50），持久化到 UserDefaults。
     @Published var maxReportHistory: Int = {
         let v = UserDefaults.standard.integer(forKey: "adslayer.maxReportHistory")
-        return (1...50).contains(v) ? v : 10
+        return (1...50).contains(v) ? v : 3
     }() {
         didSet {
             guard oldValue != maxReportHistory else { return }
@@ -136,6 +144,10 @@ final class AppModel: ObservableObject {
     }
     @Published var respringRequested = false
     @Published var status: String = "idle"
+    /// 0.2.8：启动后本地加载阶段（启动外壳只显示一行“正在加载本地数据…”而不是把空日志窗晾着）。
+    @Published var booting = true
+    /// 0.2.8：抬头第二行由启动自检决定，初始「当前环境检测中……」，预检通过才显示已就绪。
+    @Published var runtimeState: String = RuntimeState.probing
     @Published var errorText: String?
     @Published var importing = false
     @Published var locking = false
@@ -152,6 +164,8 @@ final class AppModel: ObservableObject {
     // discipline as before, so opt out of actor isolation explicitly.
     nonisolated(unsafe) private let cancelLock = NSLock()
     nonisolated(unsafe) private var cancelled = false
+    /// 0.2.8：用户点「开始扫描」后中止迟到的启动预检日志，避免混进扫描日志。
+    nonisolated(unsafe) private var probeAborted = false
     nonisolated(unsafe) private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     /// App Group from the signed entitlements. Override via UserDefaults if needed.
@@ -166,18 +180,24 @@ final class AppModel: ObservableObject {
         Self.installDocumentPickerCopyFix()
         self.mcm = MCM()
         self.lockRecords = Self.loadLockRecords()
-        // 启动时不要把磁盘读同步压在首帧上：30 个日志文件解析 + 最多 50 份历史
-        // 清单 JSON 解码都放后台，完成后再回主线程填进空的 @Published 状态。
-        // 用 isEmpty / == nil 判定，避免覆盖用户在加载期间新建的状态。
+        // 0.2.8：启动时不要把磁盘读同步压在首帧上（30 个日志文件解析 + 最多 50 份历史清单
+        // JSON 解码都放后台），也不再空着日志窗等——booting 让启动外壳在加载期间显示
+        // 一行「正在加载本地数据…」，完成后设回 false，UI 才切到正常扫描页。
         diskQueue.async { [weak self] in
             let sessions = LogArchive.loadSessions()
             let history = ScanArchive.loadItems()
             let latest = ScanArchive.latestReport()
+            let lockRecords = Self.loadLockRecords()
             DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
                 if self.sessions.isEmpty { self.sessions = sessions }
                 if self.reportHistory.isEmpty { self.reportHistory = history }
                 if self.report == nil { self.report = latest }
+                if self.lockRecords.isEmpty { self.lockRecords = lockRecords }
+                self.booting = false
+                // 0.2.8：本地数据加载完立刻开始一次轻量环境自检（不深入扫描），
+                // 结果逐行写进日志窗，完成后第二行才变成「当前环境已就绪……」。
+                self.runBootProbe()
             }
         }
     }
@@ -256,6 +276,7 @@ final class AppModel: ObservableObject {
     func startScan(deep: Bool, depth: ScanDepth) {
         guard !scanning else { return }
         setCancelled(false)
+        setProbeAborted(true)
         scanning = true
         status = "scanning…"
         errorText = nil
@@ -263,11 +284,16 @@ final class AppModel: ObservableObject {
         logs.removeAll()
         beginSession()
         progress = (0, 0, "")
+        lastProgressLogAt = .distantPast
+        lastProgressLoggedDone = -1
         let group = appGroup
         let deviceName = UIDevice.current.name
         let systemVersion = UIDevice.current.systemVersion
-        appendLog("组 \(group)")
-        appendLog("扫描档位 \(depth.title)（深度 \(depth.depthLimit) 层 · 每容器 \(depth.maxEntriesPerContainer) 项）")
+        appendLog("[init] \(depth.title) · \(depth.depthLimit)L/\(depth.maxEntriesPerContainer)E")
+        // 机型 / 系统版本只在日志窗抬头出现一次（LogEnvironment.deviceLine），
+        // 扫描日志里不再重复打印；deviceName / systemVersion 仍用于报告元数据。
+        appendLog("[env] \(group)")
+        appendLog("[auth] class-7 · 扩展消费中")
 
         guard let mcm = self.mcm else {
             fail("worse_query symbols unavailable (\(MCM.initFailureReason ?? "unknown"))")
@@ -290,18 +316,18 @@ final class AppModel: ObservableObject {
                    (try? FileManager.default.contentsOfDirectory(atPath: base + "/" + first)) != nil {
                     sharedHandle = parentHandle
                     full = names.map { base + "/" + $0 }
-                    self.postLog("父目录授权成功：1 个令牌覆盖 \(full.count) 个容器")
+                    self.postLog("[auth] 父目录令牌 · \(full.count) 容器")
                 } else {
-                    self.postLog("父目录 mint 返回 \(parentHandle)，子树不可读，改逐容器")
+                    self.postLog("[auth] 父目录 \(parentHandle) · 逐容器")
                     mcm.release(handle: parentHandle)
                 }
             } else {
-                self.postLog("父目录 mint 失败 (\(parentHandle))：\(MCM.describe(parentHandle))")
+                self.postLog("[auth] 父目录 \(parentHandle) · 回退")
             }
 
             // ② 父目录列表拿不到时，用 fsgetpath 反查容器路径（与官方 pathleak 同算法）。
             if full.isEmpty {
-                self.postLog("定位容器路径（pathleak），稍慢，进度会刷新…")
+                self.postLog("[leak] fsgetpath · 反查容器")
                 self.postStatus("正在定位容器（可能需要几十秒）…")
                 // 高频 inode / 容器读数只刷新进度行（原位更新），不写入日志：
                 // 日志区只保留阶段里程碑，避免 300+ 条 "找到第 N 个容器" 疯狂刷屏。
@@ -310,14 +336,16 @@ final class AppModel: ObservableObject {
                     isCancelled: { [weak self] in self?.isCancelled() ?? true },
                     onProgress: { [weak self] scanned, limit, found in
                         guard let self = self else { return }
-                        self.postProgress(Int(min(scanned, limit)), Int(limit),
-                                          "正在定位容器：已找到 \(found) 个 · 已检查 \(scanned)/\(limit)")
+                        // Int(clamping:) 防止 inode 超过 Int.max 时进度换算 trap（闪退）。
+                        self.postProgress(Int(clamping: min(scanned, limit)), Int(clamping: limit),
+                                          "[leak] 定位 · 已找到 \(found) 个")
                     }
                 )
-                self.postLog("pathleak 完成：\(full.count) 个容器")
+                self.postLog("[leak] 定位完成 · \(full.count) 容器")
             }
 
-            self.postLog("容器总数 \(full.count)")
+            self.postLog("[leak] 容器大类 \(full.count)")
+            if !full.isEmpty { self.postEnvironment(RuntimeState.ready) }
             if full.isEmpty {
                 mcm.release()
                 let why = parentHandle >= 0
@@ -328,6 +356,7 @@ final class AppModel: ObservableObject {
             }
             // 不可变快照：下面的并发闭包只读这个 let，避免捕获可变 var。
             let containers = full
+            self.postLog("[scan] \(containers.count) 容器 · 并发 4")
             self.postStatus("扫描 \(containers.count) 个容器…")
             self.postProgress(0, containers.count, "")
 
@@ -338,13 +367,14 @@ final class AppModel: ObservableObject {
             //
             // Locate.mintAccess：给回退链（xattr / metadata plist / Preferences 文件名）临时拿到容器访问令牌用，
             // 这样 CSStore 未命中时，未授权容器里的身份信息也能读出来（令牌当场释放）。
-            Locate.mintAccess = { [weak mcm] path in
+            // 用 install/clear 令牌成对管理：旧扫描迟到的清理不会误删新扫描刚装的钩子。
+            let mintToken = Locate.installMintAccess { [weak mcm] path in
                 guard let mcm = mcm else { return nil }
                 let h = mcm.mint(groupId: group, targetPath: path)
                 guard h >= 0 else { return nil }
                 return { mcm.release(handle: h) }
             }
-            defer { Locate.mintAccess = nil }   // deferred flag lives until this closure returns
+            defer { Locate.clearMintAccess(mintToken) }   // deferred flag lives until this closure returns
             final class IdentityBox: @unchecked Sendable {
                 private let lock = NSLock()
                 private var value: AppIdentityMap?
@@ -364,10 +394,11 @@ final class AppModel: ObservableObject {
             _ = identityGroup.wait(timeout: .now() + 6)
             let identity = identityBox.get() ?? AppIdentityMap(source: "timeout", diagnostics: "CSStore 读取超时")
             if identity.isEmpty {
-                self.postLog("应用身份：CSStore 未命中，逐容器回退")
+                self.postLog("[scan] 身份映射 · 逐容器回退")
             } else {
-                self.postLog("应用身份：\(identity.containerToBundle.count) 个容器 → \(identity.displayNames.count) 个应用名")
+                self.postLog("[scan] 身份映射 · \(identity.displayNames.count) 应用名")
             }
+            self.postLog("[scan] 载入容器 \(containers.count)")
             // Concurrent scan workers mutate these through a lock; wrap them in a
             // Sendable box so strict concurrency does not flag the captured vars.
             let box = ScanCollectBox()
@@ -383,6 +414,7 @@ final class AppModel: ObservableObject {
 
             func submitScan(_ container: String, handle: Int64, releaseAfter: Bool) {
                 let name = (container as NSString).lastPathComponent
+                let short = String(name.prefix(8))
                 flight.wait()
                 allDone.enter()
                 scanQueue.async {
@@ -390,7 +422,7 @@ final class AppModel: ObservableObject {
                     if releaseAfter { mcm.release(handle: handle) }
                     box.add(found)
                     let done = box.markCompleted()
-                    self.postProgress(done, containers.count, name)
+                    self.postProgress(done, containers.count, short)
                     flight.signal()
                     allDone.leave()
                 }
@@ -413,7 +445,7 @@ final class AppModel: ObservableObject {
                     } else {
                         failedCount += 1
                         box.addMintError(h)
-                        if i == 0 { self.postLog("首容器 mint 令牌 → \(h)") }
+                        if i == 0 { self.postLog("[auth] 首容器 mint · \(h)") }
                         // 只有连续前 3 个容器都失败才认定逃逸本身不可用（App Group 未签对等）；
                         // 单个容器失败不应中断其余容器的扫描。
                         if failedCount >= 3 && failedCount == attempted {
@@ -498,6 +530,80 @@ final class AppModel: ObservableObject {
         return handles
     }
 
+    // MARK: - Boot probe (0.2.8)
+
+    /// 0.2.8：打开 App 就做一次**轻量环境自检**，不深入扫描（不枚举任何容器内的文件）：
+    /// ① `MCM` 内核接口 / 漏洞符号是否可用；
+    /// ② class-7 容器查询能否签发沙盒扩展令牌；
+    /// ③ `PathLeak` 以有限 inode 上界做一次概览，得到「容器大类」数量与最后定位到的容器短码。
+    /// 结果以 `[tag]` 审计日志逐行写进日志窗；自检通过才把抬头第二行从
+    ///「当前环境检测中……」切到「当前环境已就绪……」。
+    private func runBootProbe() {
+        // 用户已在磁盘加载完成前点了开始扫描：不要重置中止标志、也不要再发预检日志。
+        guard !scanning else { return }
+        let group = appGroup
+        let base = "/private/var/mobile/Containers/Data/Application"
+        setProbeAborted(false)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            guard let mcm = self.mcm else {
+                self.postProbeLog("[fail] worse_query 符号不可用")
+                self.postProbeState(RuntimeState.notInjected)
+                return
+            }
+            self.postProbeLog("[boot] 内核接口 · worse_query")
+            let handle = mcm.mint(groupId: group, targetPath: base)
+            if handle >= 0 { mcm.release(handle: handle) }
+            mcm.release()
+            self.postProbeLog(handle >= 0 ? "[auth] 父目录令牌 · 已签发"
+                                          : "[auth] 逐容器授权 · 可用")
+            if self.isProbeAborted() { return }
+
+            // 概览只用有限上界，绝不跑完整 pathleak（完整遍历留给 startScan）。
+            let found = PathLeak.children(
+                of: base, maxInode: 240_000,
+                isCancelled: { [weak self] in self?.isProbeAborted() ?? true }
+            )
+            if self.isProbeAborted() { return }
+            let short = found.last.map { String(($0 as NSString).lastPathComponent.prefix(8)) } ?? "—"
+            self.postProbeLog("[leak] 定位 \(short) · 概览 \(found.count)")
+            if found.isEmpty {
+                self.postProbeLog("[ok] 环境自检完成 · 待深入检查")
+            } else {
+                self.postProbeLog("[ok] 容器大类 \(found.count) · 待深入检查")
+            }
+            self.postProbeState(RuntimeState.ready)
+        }
+    }
+
+    nonisolated private func setProbeAborted(_ value: Bool) {
+        cancelLock.lock()
+        probeAborted = value
+        cancelLock.unlock()
+    }
+
+    nonisolated private func isProbeAborted() -> Bool {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        return probeAborted
+    }
+
+    /// 启动预检日志：只在未进入扫描、且预检未被中止时落到日志窗。
+    nonisolated private func postProbeLog(_ line: String) {
+        DispatchQueue.main.async { @MainActor [weak self] in
+            guard let self = self, !self.scanning, !self.isProbeAborted() else { return }
+            self.appendLog(line)
+        }
+    }
+
+    /// 自检结论回写抬头第二行（不经过扫描态 guard）。
+    nonisolated private func postProbeState(_ state: String) {
+        DispatchQueue.main.async { @MainActor [weak self] in
+            guard let self = self, !self.scanning, !self.isProbeAborted() else { return }
+            if self.runtimeState != state { self.runtimeState = state }
+        }
+    }
+
     // MARK: - main-thread hops
 
     nonisolated private func postLog(_ line: String) {
@@ -506,19 +612,42 @@ final class AppModel: ObservableObject {
         }
     }
 
+    nonisolated private func postEnvironment(_ state: String) {
+        DispatchQueue.main.async { @MainActor [weak self] in
+            guard let self = self, self.scanning else { return }
+            if self.runtimeState != state { self.runtimeState = state }
+        }
+    }
+
     nonisolated private func postProgress(_ done: Int, _ total: Int, _ current: String) {
         DispatchQueue.main.async { @MainActor [weak self] in
-            guard let self = self else { return }
-            // 值没变就不写 @Published：避免 SwiftUI 无意义的整页重算。
-            let p = self.progress
-            if p.done == done && p.total == total && p.current == current { return }
-            self.progress = (done, total, current)
+            self?.applyProgress(done, total, current)
+        }
+    }
+
+    /// 0.2.8：进度不再画在按钮上，也不再原位刷新一条固定进度行；改为在日志窗里
+    /// 逐行往下追加「检测到哪里」的短日志（0.12s 节流、同一 done 只写一行），
+    /// 让日志像终端一样持续滚动；日志窗底部哨兵保证最新一行始终可见。
+    /// 扫描结束后才到的迟到进度（worker 与 finish 都在主队列排队）直接丢弃。
+    private func applyProgress(_ done: Int, _ total: Int, _ current: String) {
+        guard scanning else { return }
+        let p = progress
+        if p.done != done || p.total != total || p.current != current {
+            progress = (done, total, current)
+        }
+        guard done != lastProgressLoggedDone else { return }
+        let now = Date()
+        let finishedStep = total > 0 && done >= total
+        if now.timeIntervalSince(lastProgressLogAt) >= 0.12 || finishedStep {
+            lastProgressLogAt = now
+            lastProgressLoggedDone = done
+            appendLog(Self.progressLogText(done: done, total: total, current: current))
         }
     }
 
     nonisolated private func postStatus(_ text: String) {
         DispatchQueue.main.async { @MainActor [weak self] in
-            guard let self = self else { return }
+            guard let self = self, self.scanning else { return }
             if self.status != text { self.status = text }
         }
     }
@@ -530,6 +659,11 @@ final class AppModel: ObservableObject {
 
     private var sessionStartedAt: Date?
     private var sessionEntries: [LogEntry] = []
+
+    /// 0.2.8：进度日志节流（0.12s），避免一个 runloop 内刷出几十行；
+    /// lastProgressLoggedDone 保证同一个已完成数只写一行短日志。
+    private var lastProgressLogAt = Date.distantPast
+    private var lastProgressLoggedDone = -1
 
     /// 开启一次操作会话；期间所有 `appendLog` 条目同时归入该会话。
     func beginSession() {
@@ -558,12 +692,24 @@ final class AppModel: ObservableObject {
     }
 
     /// 主线程统一写入带时间戳的日志条目（自动限长，避免长时间运行无限增长）。
-    /// 只记录里程碑，高频实时读数走 `progress` 原位刷新，不进日志。
+    /// 0.2.8：进度也是普通日志，逐行往下追加，由日志窗底部哨兵自动跟随滚动。
     func appendLog(_ line: String) {
         let entry = LogEntry(time: Date(), text: line)
         logs.append(entry)
         if logs.count > 300 { logs.removeFirst(logs.count - 300) }
         if sessionStartedAt != nil { sessionEntries.append(entry) }
+    }
+
+    /// 0.2.8：进度日志统一 `[tag]` 审计格式且必须短（≤ 32 字），单行不被右缘裁掉。
+    /// 定位阶段 `[leak] 定位 · 已找到 N 个`，扫描阶段 `[scan] N/M · 容器短码`。
+    nonisolated static func progressLogText(done: Int, total: Int, current: String) -> String {
+        let c = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if c.hasPrefix("[leak]") { return c }
+        if total > 0 && done >= total { return "[done] 检测完成 \(total)/\(total)" }
+        if total > 0 {
+            return c.isEmpty ? "[scan] \(done)/\(total)" : "[scan] \(done)/\(total) · \(c)"
+        }
+        return c.isEmpty ? "[scan] 准备中…" : c
     }
 
     /// 设置页「清空当前日志」：只清首页显示，不影响已保存的日志文件。
@@ -636,7 +782,7 @@ final class AppModel: ObservableObject {
                 self.report = r
                 self.status = "restored: \(r.candidates.count) candidates"
                 self.beginSession()
-                self.appendLog("已恢复历史清单：\(item.fileName)")
+                self.appendLog("[ok] 已恢复清单 \(item.fileName)")
                 self.endSession("恢复历史清单 · \(r.candidates.count) 项")
             }
         }
@@ -662,6 +808,7 @@ final class AppModel: ObservableObject {
 
     // MainActor-isolated bodies; only invoked from DispatchQueue.main.async above.
     private func applyCancelled(_ partial: ScanReport) {
+        guard scanning else { return }   // 防止重复收尾（取消 + 失败竞态）
         if !partial.candidates.isEmpty {
             report = partial
         }
@@ -669,29 +816,37 @@ final class AppModel: ObservableObject {
         endBackgroundWork()
         let kept = partial.candidates.count
         status = kept > 0 ? "cancelled: kept \(kept) candidates" : "cancelled"
-        appendLog("已取消（用户）")
+        runtimeState = RuntimeState.ready
+        appendLog("[ok] 已取消 · 保留 \(kept) 项")
+        appendLog("[ok] 已取消（用户）")
         endSession("扫描已取消 · 保留 \(kept) 项")
         archiveCurrentReport()
     }
 
     private func applyFinished(_ report: ScanReport, escaped: Int, total: Int, errSummary: String) {
+        guard scanning else { return }   // 只允许一次收尾（避免重复存档/重复日志）
         self.report = report
         scanning = false
         endBackgroundWork()
         status = "done: \(report.candidates.count) candidates"
-        appendLog("已逃逸容器 \(escaped)/\(total)")
-        if !errSummary.isEmpty { appendLog("mint 失败 \(errSummary)") }
-        appendLog("完成：\(report.candidates.count) 个候选")
+        runtimeState = RuntimeState.ready
+        appendLog("[done] \(report.candidates.count) 候选 · \(total)/\(total)")
+        appendLog("[done] 已逃逸 \(escaped)/\(total)")
+        if !errSummary.isEmpty { appendLog("[err] mint 失败 \(String(errSummary.prefix(20)))") }
+        appendLog("[done] \(report.candidates.count) 个候选")
         endSession("扫描完成 · \(report.candidates.count) 项")
         archiveCurrentReport()
     }
 
     private func applyFailure(_ msg: String) {
+        guard scanning else { return }
         errorText = msg
         scanning = false
         endBackgroundWork()
         status = "error"
-        appendLog("错误：\(msg)")
+        runtimeState = RuntimeState.notInjected
+        appendLog("[fail] \(msg)")
+        appendLog("[err] \(msg)")
         endSession("扫描失败")
     }
 
@@ -737,7 +892,7 @@ final class AppModel: ObservableObject {
                     let flagged = r.candidates.filter { $0.locked }.count
                     self.status = "imported: \(flagged) flagged to lock"
                     self.beginSession()
-                    self.appendLog("导入完成：已标记 \(flagged) 项待锁")
+                    self.appendLog("[ok] 导入完成 · \(flagged) 项待锁")
                     self.endSession("导入清单 · \(flagged) 项待锁")
                     self.archiveCurrentReport()
                     self.errorText = nil
@@ -800,7 +955,7 @@ final class AppModel: ObservableObject {
         }
         let snapshot = pending   // immutable capture for the background closure
         guard snapshot.candidates.contains(where: { $0.locked }) else {
-            appendLog("没有新的可锁定目录（均已锁定）")
+            appendLog("[ok] 无可锁定目录")
             return
         }
         locking = true
@@ -819,7 +974,7 @@ final class AppModel: ObservableObject {
                     guard let self = self else { return }
                     self.locking = false
                     self.errorText = "无法获取访问授权（App Group 未配置或 entitlement 缺失），未执行锁定"
-                    self.appendLog("错误：无 sandbox 扩展，锁定未执行")
+                    self.appendLog("[err] 无扩展 · 锁定未执行")
                     self.endSession("锁定失败 · 无访问授权")
                 }
                 return
@@ -830,10 +985,10 @@ final class AppModel: ObservableObject {
                 self.lockRecords += res.applied
                 self.saveLockRecords()
                 self.locking = false
-                self.appendLog("锁定成功 \(res.applied.count) · 失败 \(res.failed.count) · 令牌 \(handles.count)")
+                self.appendLog("[ok] 锁定 \(res.applied.count) · 失败 \(res.failed.count)")
                 if !res.failed.isEmpty {
                     let names = res.failed.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
-                    self.appendLog("锁定失败：\(names)")
+                    self.appendLog("[err] 锁定失败 \(names)")
                 }
                 self.endSession("锁定 \(res.applied.count) 项 · 失败 \(res.failed.count) 项")
             }
@@ -857,7 +1012,7 @@ final class AppModel: ObservableObject {
                     guard let self = self else { return }
                     self.locking = false
                     self.errorText = "无法获取访问授权（App Group 未配置或 entitlement 缺失），未执行回滚"
-                    self.appendLog("错误：无 sandbox 扩展，回滚未执行")
+                    self.appendLog("[err] 无扩展 · 回滚未执行")
                     self.endSession("回滚失败 · 无访问授权")
                 }
                 return
@@ -871,10 +1026,10 @@ final class AppModel: ObservableObject {
                 self.lockRecords.removeAll { !failedSet.contains($0.path) }
                 self.saveLockRecords()
                 self.locking = false
-                self.appendLog("回滚成功 \(okCount) · 失败 \(failed.count)")
+                self.appendLog("[ok] 回滚 \(okCount) · 失败 \(failed.count)")
                 if !failed.isEmpty {
                     let names = failed.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
-                    self.appendLog("回滚失败：\(names)")
+                    self.appendLog("[err] 回滚失败 \(names)")
                 }
                 self.endSession("回滚全部 · 成功 \(okCount) 项 · 失败 \(failed.count) 项")
             }
@@ -898,7 +1053,7 @@ final class AppModel: ObservableObject {
                     guard let self = self else { return }
                     self.locking = false
                     self.errorText = "无法获取访问授权（App Group 未配置或 entitlement 缺失），未执行恢复"
-                    self.appendLog("错误：无 sandbox 扩展，恢复未执行")
+                    self.appendLog("[err] 无扩展 · 恢复未执行")
                     self.endSession("恢复失败 · 无访问授权")
                 }
                 return
@@ -910,10 +1065,10 @@ final class AppModel: ObservableObject {
                 if failed.isEmpty {
                     self.lockRecords.removeAll { $0.id == target.id }
                     self.saveLockRecords()
-                    self.appendLog("已恢复 \((target.path as NSString).lastPathComponent)")
+                    self.appendLog("[ok] 已恢复 \((target.path as NSString).lastPathComponent)")
                     self.endSession("恢复单项 · \((target.path as NSString).lastPathComponent)")
                 } else {
-                    self.appendLog("错误：恢复失败 \((target.path as NSString).lastPathComponent)")
+                    self.appendLog("[err] 恢复失败 \((target.path as NSString).lastPathComponent)")
                     self.endSession("恢复失败 · \((target.path as NSString).lastPathComponent)")
                 }
             }

@@ -160,8 +160,8 @@ if 'mintAccessHandles' not in app_text:
 leak = open(os.path.join(SRC, 'AdSlayerCore', 'PathLeak.swift'), encoding='utf-8').read()
 if 'onProgress' not in leak:
     spec_fail.append('PathLeak.swift: children() must expose onProgress so the slow inode walk is visible')
-if 'onProgress:' not in app_text or '正在定位容器：已找到' not in app_text:
-    spec_fail.append('AdSlayerApp.swift: pathleak step must wire onProgress to the progress line')
+if 'onProgress:' not in app_text or '定位 · 已找到' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: pathleak step must wire onProgress to short progress lines')
 if 'postStatus' not in app_text:
     spec_fail.append('AdSlayerApp.swift: scan phase status (postStatus) missing')
 if not os.path.exists(os.path.join(SRC, 'AdSlayerCore', 'PathLeak.swift')):
@@ -274,10 +274,10 @@ for needle, desc in [
     ('.modifier(TerminalPlatter())', 'log window must sit inside Erosion TerminalPlatter'),
     ('Color(.quaternarySystemFill)', 'Erosion terminal platter fill'),
     ('struct LogWindow: View, Equatable', 'log window must skip re-render when entries are unchanged'),
-    ('LogWindow(entries: model.logs).equatable()', 'log window must be wrapped in .equatable()'),
+    ('LogWindow(entries: model.logs, env: logEnvironment).equatable()', 'log window must be wrapped in .equatable()'),
     ('ScrollViewReader', 'auto-scroll log window to newest entry'),
     ('.clipShape(RoundedRectangle(cornerRadius: terminalRad))', 'home log window must clip overflowing lines'),
-    ('proxy.scrollTo(last.id, anchor: .bottom)', 'newest log must sit at the bottom'),
+    ('proxy.scrollTo(Self.bottomID, anchor: .bottom)', 'newest log must sit at the bottom (sentinel row, no animation)'),
     ('.lineLimit(1)', 'home log lines must never wrap'),
     ('.fixedSize(horizontal: true, vertical: false)', 'home log lines must clip at the right edge instead of wrapping'),
     ('CachedSystemInfo.appVersion', 'version/model lookup must be cached outside body'),
@@ -286,7 +286,6 @@ for needle, desc in [
     ('.listStyle(.insetGrouped)', 'Erosion insetGrouped list style'),
     ('HeaderLabel("日志", symbol: "apple.terminal")', 'Erosion-style log section header'),
     ('HeaderLabel("操作", symbol: "gear")', 'Erosion-style actions section header'),
-    ('private var statusLine: String', 'status must be a small caption under the log, not a separate box'),
     ('Button("注销设备 (Respring)")', 'home must have a real respring button'),
     ('model.respringRequested = true', 'respring button must trigger the respring sheet'),
     ('struct SettingsView: View', 'settings sheet'),
@@ -311,6 +310,139 @@ for needle, desc in [
 ]:
     if needle not in views:
         spec_fail.append('Views.swift missing: ' + desc)
+
+# 0.2.5 修复守卫：日志窗环境横幅 / 实时进度行 / 删除禁动画 / 步进器无中间数字 / 去掉 done-total。
+# 0.2.5 遵循首版布局：扫描选项一行标题 + 右侧三按钮，下方说明；日志从顶部向下排。
+for needle, desc in [
+    ('Text("扫描模式")', 'settings scan options must be one row: 扫描模式 + right-side 3-way segmented buttons'),
+    ('.pickerStyle(.segmented)', 'scan mode buttons must be segmented picker'),
+    ('.summary)', 'scan mode intro must sit under the row'),
+]:
+    if needle not in views:
+        spec_fail.append('Views.swift missing: ' + desc)
+
+for needle, desc in [
+    ('struct LogEnvironment: Equatable', 'log window must show a Python-REPL style environment banner'),
+    ('let deviceLine: String', 'log window header must put model + system version on ONE line'),
+    ('deviceLine = deviceModelIdentifier() + " · iOS "', 'model and iOS version must share the first line'),
+    ('Text(env.deviceLine)', 'log window header must render the combined model/system line'),
+    ('Text(env.state)', 'log window header must render the current environment ready state'),
+    ('当前环境已就绪……', 'ready state must be exactly 当前环境已就绪…… (six dots)'),
+    ('init(state: String = RuntimeState.probing)', 'environment state must start in probing (real boot check)'),
+    ('当前环境检测中……', 'second header line must show the boot-probe in-progress state'),
+    ('if !entries.isEmpty', 'log window must have NO empty-state hint sentence'),
+    ('t.hasPrefix("[leak]")', '[tag] audit log lines must be colour-coded'),
+    ('static func displayText(', 'log lines must be length-clipped before rendering'),
+    ('onChange(of: entries.last?.id)', 'log window must follow every newly appended progress line'),
+    ('enum RuntimeState', 'log window environment status states (ready / probing / notInjected)'),
+    ('enum RuntimeState {', 'log window environment status states'),
+    ('struct LaunchLoadingView: View', 'launch loading screen while local data loads'),
+    ('ProgressView()', 'launch loading screen must show a spinner'),
+    ('正在加载本地数据', 'launch loading screen caption'),
+    ('model.booting', 'ContentView must switch between the loading shell and tabs'),
+    ('func deleteWithoutAnimation(', 'history row deletion must run in a disabled-animation transaction'),
+    ('deleteWithoutAnimation { model.deleteLogSession(session) }', 'single log delete must not animate'),
+    ('deleteWithoutAnimation { model.deleteReportHistory(item) }', 'single report history delete must not animate'),
+    ('deleteWithoutAnimation { model.deleteAllLogSessions() }', 'delete-all logs must not animate'),
+    ('deleteWithoutAnimation { model.deleteAllReportHistory() }', 'delete-all reports must not animate'),
+    ('.animation(nil, value: model.sessions)', 'settings list must not animate session removals'),
+    ('.animation(nil, value: model.reportHistory)', 'settings list must not animate report-history removals'),
+    ('Color.clear', 'log scroll view must end with a bottom sentinel'),
+    ('env: logEnvironment', 'scan page must pass live environment/status into LogWindow'),
+    # 0.2.5：日志行不带时间戳；模式说明放在卡片外 footer。
+    ('HeaderLabel("扫描选项", symbol: "magnifyingglass")\n                } footer: {', 'scan mode explanation must sit in Section footer (outside the card)'),
+    # 0.2.7：进度不再画在按钮上，取消是一个清楚的行按钮。
+    ('Button("取消扫描")', 'scanning must expose a plain 取消扫描 row button'),
+    ('.foregroundStyle(.red)', 'cancel row button must be visually distinct'),
+]:
+    if needle not in views:
+        spec_fail.append('Views.swift missing: ' + desc)
+
+for banned, desc in [
+    ('AdSlayer 就绪。点「开始扫描」后', 'log window must NOT show an empty-state hint sentence'),
+    ('准备就绪，点「开始扫描」', 'log window must NOT show an empty-state hint sentence'),
+    ('if entries.isEmpty {', 'log window must NOT render an empty-state text branch'),
+    ('Picker("扫描深度", selection: $scanDepthRaw)', 'settings must not fall back to a full-width standalone scan-depth picker'),
+    ('withAnimation(.easeOut(duration: 0.15))', 'log auto-scroll must NOT be wrapped in withAnimation (SwiftUI AttributeGraph crash)'),
+    ('LazyVStack(alignment: .leading, spacing: 2)', 'log window must use VStack (max 300 rows), not LazyVStack'),
+    ('Text("\\(model.maxReportHistory)")', 'retention stepper must show only minus/plus, no number between them'),
+    ('Text("\\(model.progress.done)/\\(model.progress.total)")', 'scan page must not show the fixed-looking done/total counter'),
+    ('Text("' + chr(92) + '(entry.timeText)  ' + chr(92) + '(entry.text)")', 'log window lines must not show timestamps'),
+    ('private var statusLine: String', 'no status caption outside the log window'),
+    ('Text(statusLine)', 'no status caption outside the log window'),
+    ('Text(model.progress.current)', 'scanning must not show per-container caption under a progress bar'),
+    ('ProgressView(value: fraction)', 'scanning must not add a separate progress bar besides the capsule button'),
+    ('.clipShape(Capsule())', 'scanning must NOT clip progress into a capsule'),
+    ('Color.green.opacity(0.85)', 'scanning must NOT have a green fill on the button'),
+    ('Text("取消")', 'scanning must NOT show the ugly ✕ 取消 hint inside a capsule'),
+    ('private var fraction: Double', 'scan page must NOT compute a progress fraction for a button'),
+    ('GeometryReader { geo in', 'scan page must NOT measure the button width for a progress fill'),
+    ('Color(.quaternarySystemFill).opacity(0.55)', 'log window must not have a separate grey banner layer'),
+    ('Button("拷贝当前日志")', 'settings must not expose copy-current-log'),
+    ('Button("清空当前日志"', 'settings must not expose clear-current-log'),
+    ('@State private var showClearConfirm', 'settings clear-log confirmation state must be removed'),
+    ('HeaderLabel("当前运行日志"', 'settings current-run log section must be removed'),
+    ('AdSlayer \\(CachedSystemInfo.appVersion)', 'log window header must not show the app version/build'),
+    ('enum LogStatusKind: Equatable', 'log window header must not carry the old status-dot environment'),
+    ('env.runtime', 'log window header must not show CPU/memory/group line'),
+]:
+    if banned in views:
+        spec_fail.append('Views.swift must not contain: ' + desc)
+
+for needle, desc in [
+    ('nonisolated static func progressLogText(', 'short progress-line builder (progress = scrolling log lines)'),
+    ('private var lastProgressLoggedDone', 'one progress line per completed step (no duplicate spam)'),
+    ('"[scan] \(done)/\(total)"', 'progress lines must be short [scan] N/M audit lines'),
+    ('"[leak] 定位 · 已找到 \(found) 个"', 'pathleak progress line must be short'),
+    ('guard scanning else { return }', 'stale progress / duplicate finish must be ignored after scan ends'),
+    ('guard scanning else { return }   // 只允许一次收尾', 'finish must run once (no duplicate archive)'),
+    ('Locate.installMintAccess', 'scan must install tokenized mintAccess hook'),
+    ('Locate.clearMintAccess', 'scan must clear only its own mintAccess hook'),
+    ('Int(clamping: limit)', 'pathleak progress must clamp UInt64->Int instead of trapping'),
+    ('appendLog("[done] ', 'completion must append one short [done] audit line'),
+    ('return (1...50).contains(v) ? v : 3', 'default scan-report retention must be 3'),
+    ('@Published var booting = true', 'AppModel must start in booting state'),
+    ('@Published var runtimeState', 'AppModel must publish the runtime injection state'),
+    ('private func runBootProbe()', 'app must run a lightweight boot environment probe on launch'),
+    ('guard !scanning else { return }', 'boot probe must bail out if a real scan already started'),
+    ('postProbeLog(', 'boot probe results must be streamed into the log window'),
+    ('postProbeState(', 'boot probe must decide the second header line'),
+    ('setProbeAborted(', 'starting a real scan must abort late boot-probe logs'),
+    ('maxInode: 240_000', 'boot probe must use a bounded (shallow) inode overview, not a deep scan'),
+    ('[boot] 内核接口', 'boot probe must report the kernel interface'),
+    ('[leak] 定位 ', 'boot probe must report which container it located'),
+    ('[ok] 容器大类 ', 'boot probe must report how many container categories await deep scan'),
+    ('[init] ', 'scan log must use the [init] audit tag'),
+    ('RuntimeState.probing', 'runtime state must have probing value'),
+    ('RuntimeState.ready', 'runtime state must have ready value'),
+    ('RuntimeState.notInjected', 'runtime state must have notInjected value'),
+    ('self.booting = false', 'booting must end once local disk data has loaded'),
+    ('[scan] 载入容器 \(containers.count)', 'scan start log must announce container loading'),
+]:
+    if needle not in app_text:
+        spec_fail.append('AdSlayerApp.swift missing: ' + desc)
+
+for banned, desc in [
+    ('self.runtimeState = self.mcm == nil', 'environment state must NOT be hardcoded ready in init'),
+    # 0.2.9：机型 / 系统版本只允许出现在日志窗抬头，扫描开始后不得再次打印。
+    ('[env] iOS ', 'device model / iOS version must NOT be logged again after the header'),
+    ('[env] \(deviceName)', 'device name must NOT be re-logged during scanning'),
+    ('deviceModelIdentifier()', 'model identifier must NOT be re-read into scan logs'),
+    ('UIDevice.current.systemVersion)', 'system version must NOT be re-logged during scanning'),
+    ('func setLiveLog(', 'progress must NOT be a fixed in-place progress line'),
+    ('liveProgressID', 'progress must NOT use a fixed UUID line'),
+    ('nonisolated static func liveProgressText(', 'old live-progress text builder must be gone'),
+]:
+    if banned in app_text:
+        spec_fail.append('AdSlayerApp.swift must not contain: ' + desc)
+
+for needle, desc in [
+    ('nonisolated(unsafe) private static let formatterLock = NSLock()', 'LogArchive DateFormatters must be lock-protected'),
+    ('private static func metaString(', 'locked meta formatter helper'),
+    ('private static func parseLineTime(', 'locked line-time parser helper'),
+]:
+    if needle not in archive:
+        spec_fail.append('LogArchive.swift missing: ' + desc)
 
 # 负向守卫：不允许退回自绘底部胶囊导航 / 自造配色 / 旧字号体系。
 for banned, desc in [
@@ -355,6 +487,15 @@ if 'static let appSpecificAdPaths' not in scanner or 'static let exactAdSDKNames
     spec_fail.append('Scanner.swift: Erosion-CN curated app paths / exact SDK dictionary missing')
 if 'boundaryTokens(of:' not in scanner:
     spec_fail.append('Scanner.swift: Erosion-CN boundary token rule missing')
+
+for needle, desc in [
+    ('public static func installMintAccess(', 'tokenized mintAccess install'),
+    ('public static func clearMintAccess(', 'tokenized mintAccess clear'),
+    ('private static var _lastXattrError: String = ""', 'xattr diagnostics must be lock-protected'),
+]:
+    if needle not in scanner:
+        spec_fail.append('Scanner.swift missing: ' + desc)
+
 for banned, desc in [
     ('Button("查看结果（', 'home must not show a separate view-results button (tab bar is the entry)'),
 ]:
@@ -391,7 +532,7 @@ if os.path.exists(pbx_path):
     for src_name in ('PathLeak.swift', 'RespringView.swift', 'LogArchive.swift', 'ScanArchive.swift'):
         if src_name not in pbx_text:
             spec_fail.append('project.pbxproj: %s not in project (re-run scripts/gen_project.py)' % src_name)
-    expected_ver = '0.2.1'
+    expected_ver = '0.2.9'
     if pbx_text.count('MARKETING_VERSION = ' + expected_ver + ';') != 4 or pbx_text.count('CURRENT_PROJECT_VERSION = 1;') != 4:
         spec_fail.append('project.pbxproj: all 4 configurations must be ' + expected_ver + ' / 1 (re-run scripts/gen_project.py)')
 

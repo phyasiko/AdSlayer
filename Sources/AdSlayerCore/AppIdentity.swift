@@ -268,17 +268,14 @@ public enum AppIdentityLookup {
         return nil
     }
 
-    nonisolated(unsafe) private static var proxyClass: AnyClass?
-
     /// Ask LaunchServices for a localized display name of a known bundle id.
     /// `+applicationProxyForIdentifier:` answers inside the sandbox even when
     /// enumerating LSApplicationWorkspace is denied (verified in worse_finder).
+    /// 0.2.8：不再缓存 `proxyClass` 静态变量（多个扫描 worker 并发首次写会踩内存），
+    /// `NSClassFromString` 本身由 ObjC 运行时缓存，开销可忽略。
     public static func launchServicesName(for bundleId: String) -> String? {
         guard !bundleId.isEmpty else { return nil }
-        if proxyClass == nil {
-            proxyClass = NSClassFromString("LSApplicationProxy")
-        }
-        guard let cls = proxyClass else { return nil }
+        guard let cls = NSClassFromString("LSApplicationProxy") else { return nil }
         let clsObj: AnyObject = cls
         let sel = NSSelectorFromString("applicationProxyForIdentifier:")
         guard clsObj.responds(to: sel) else { return nil }

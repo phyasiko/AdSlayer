@@ -21,21 +21,28 @@ enum LogCategory: Int, CaseIterable, Sendable {
     }
 
     static func of(_ text: String) -> LogCategory {
-        // 新文案（中文短句）与旧版 .log 文件里的英文文案都要能归类，保持向后兼容。
-        if text.hasPrefix("ERROR") || text.hasPrefix("错误") || text.hasPrefix("cancelled by user")
-            || text.hasPrefix("已取消") || text.hasPrefix("done:") || text.hasPrefix("完成：")
+        // 0.2.8 的 `[tag]` 审计格式优先，其后是旧中文短句与老版 .log 里的英文文案，
+        // 三条路径都要能归类，保持向后兼容。
+        if text.hasPrefix("[fail]") || text.hasPrefix("[err]") || text.hasPrefix("[done]")
+            || text.hasPrefix("[ok]") || text.hasPrefix("ERROR") || text.hasPrefix("错误")
+            || text.hasPrefix("cancelled by user") || text.hasPrefix("已取消")
+            || text.hasPrefix("done:") || text.hasPrefix("完成：") || text.hasPrefix("扫描完成")
+            || text.hasPrefix("扫描已取消") || text.hasPrefix("扫描失败")
             || text.hasPrefix("回滚失败") || text.hasPrefix("锁定失败") || text.hasPrefix("mint 失败") {
             return .results
         }
-        if text.hasPrefix("App Group =") || text.hasPrefix("组 ") || text.contains("parent mint")
+        if text.hasPrefix("[boot]") || text.hasPrefix("[env]") || text.hasPrefix("[auth]")
+            || text.hasPrefix("App Group =") || text.hasPrefix("组 ") || text.contains("parent mint")
             || text.contains("父目录") || text.hasPrefix("mint class-7 token") || text.hasPrefix("首容器 mint") {
             return .environment
         }
-        if text.contains("pathleak") || text.hasPrefix("正在枚举容器路径") || text.hasPrefix("容器总数")
+        if text.hasPrefix("[leak]") || text.hasPrefix("[probe]") || text.contains("pathleak")
+            || text.hasPrefix("正在枚举容器路径") || text.hasPrefix("容器总数")
             || text.hasPrefix("应用身份") {
             return .containers
         }
-        if text.hasPrefix("escaped containers:") || text.hasPrefix("已逃逸容器") {
+        if text.hasPrefix("[init]") || text.hasPrefix("[scan]")
+            || text.hasPrefix("escaped containers:") || text.hasPrefix("已逃逸容器") {
             return .scanning
         }
         return .actions
@@ -72,6 +79,30 @@ enum LogArchive {
         return f
     }()
 
+    /// 0.2.8：DateFormatter 不是线程安全的。启动时后台 `loadSessions()` 解析旧文件，
+    /// 同时主线程可能 `write()` 新会话，共用同一个 formatter 会偶发崩溃；统一加锁。
+    nonisolated(unsafe) private static let formatterLock = NSLock()
+
+    private static func metaString(_ date: Date) -> String {
+        formatterLock.lock(); defer { formatterLock.unlock() }
+        return metaFormatter.string(from: date)
+    }
+
+    private static func stampString(_ date: Date) -> String {
+        formatterLock.lock(); defer { formatterLock.unlock() }
+        return fileStampFormatter.string(from: date)
+    }
+
+    private static func parseMeta(_ text: String) -> Date? {
+        formatterLock.lock(); defer { formatterLock.unlock() }
+        return metaFormatter.date(from: text)
+    }
+
+    private static func parseLineTime(_ text: String) -> Date? {
+        formatterLock.lock(); defer { formatterLock.unlock() }
+        return lineTimeFormatter.date(from: text)
+    }
+
     static func directory() -> URL? {
         guard let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
             return nil
@@ -103,8 +134,8 @@ enum LogArchive {
         var lines: [String] = [
             "# AdSlayer 日志会话",
             "# 标题: \(session.title)",
-            "# 开始: \(metaFormatter.string(from: session.startedAt))",
-            "# 结束: \(metaFormatter.string(from: session.endedAt))",
+            "# 开始: \(metaString(session.startedAt))",
+            "# 结束: \(metaString(session.endedAt))",
             "# 明细: \(session.entries.count) 条 / \(groups.count) 类",
             "#"
         ]
@@ -124,7 +155,7 @@ enum LogArchive {
     static func write(_ session: LogSession) -> URL? {
         guard let dir = directory() else { return nil }
         let suffix = UUID().uuidString.prefix(6)
-        let name = "AdSlayer-\(fileStampFormatter.string(from: session.startedAt))-\(suffix).log"
+        let name = "AdSlayer-\(stampString(session.startedAt))-\(suffix).log"
         let url = dir.appendingPathComponent(name)
         do {
             try render(session).write(to: url, atomically: true, encoding: .utf8)
@@ -157,14 +188,14 @@ enum LogArchive {
             if line.hasPrefix("# 标题: ") {
                 title = String(line.dropFirst("# 标题: ".count))
             } else if line.hasPrefix("# 开始: "),
-                      let d = metaFormatter.date(from: String(line.dropFirst("# 开始: ".count))) {
+                      let d = parseMeta(String(line.dropFirst("# 开始: ".count))) {
                 startedAt = d
             } else if line.hasPrefix("# 结束: "),
-                      let d = metaFormatter.date(from: String(line.dropFirst("# 结束: ".count))) {
+                      let d = parseMeta(String(line.dropFirst("# 结束: ".count))) {
                 endedAt = d
             } else if line.count > 10 {
                 let head = String(line.prefix(8))
-                if line.hasPrefix(head + "  "), let time = lineTimeFormatter.date(from: head) {
+                if line.hasPrefix(head + "  "), let time = parseLineTime(head) {
                     entries.append(LogEntry(time: time, text: String(line.dropFirst(10))))
                 }
             }

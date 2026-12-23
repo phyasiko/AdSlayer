@@ -155,7 +155,7 @@ CSStore / `LSApplicationProxy` 提供的本地化名称，再退到内置中文�
 - 每页各自 `NavigationStack` + `List(.insetGrouped)`（Erosion `ContentView` / `TweaksView` 结构）：
   首页 `HeaderLabel("日志", symbol: "apple.terminal")` 分区里是 `LogWindow` 套用 Erosion 的
   `TerminalPlatter`（250 高、`Color(.quaternarySystemFill)`、`terminalRad` 圆角终端底板），
-  footer 为日志下方灰色小字状态行（`v0.2.1 · iOS … (iPhone18,4) · 状态`，**不单独成框**）；
+  0.2.5 起日志分区**不再有卡片外的 footer 状态行**；0.2.8 起抬头第一行是手机型号 + 系统版本同一行、第二行是启动自检结论；
   `HeaderLabel("操作", symbol: "gear")` 分区为原生 List 行按钮（开始/重新扫描、注销设备）——
   **已去掉首页「查看结果（N 项）」按钮**，结果通过底部「结果」标签页进入。
   设置入口是首页 toolbar 右上角齿轮 → `.sheet` 的 `SettingsView`（Erosion `SettingsView` 的
@@ -167,9 +167,10 @@ CSStore / `LSApplicationProxy` 提供的本地化名称，再退到内置中文�
 - **日志窗口严格单行**：`lineLimit(1)` + `fixedSize(horizontal: true, vertical: false)` + 窗口右缘裁切，
   每行只对应一条日志，超长内容向右延伸并隐藏，不换行、不折叠、不产生横向滚动条；
   日志文案统一改成中文短句（如「组 group.xxx」「容器总数 302」「完成：576 个候选」），能放进窗口。
-- **扫描深度三档**（`ScanDepth`）：快速 4 层 / 每容器 4000 项、深度 7 层 / 12000 项（默认推荐）、
+- **扫描模式三档**（`ScanDepth`）：快速 4 层 / 每容器 4000 项、深度 7 层 / 12000 项（默认推荐）、
   极致 10 层 / 30000 项；深度按目录下钻层数计（`Library/Caches/Ads` 是第 3 层）。
-  设置页「扫描选项」卡片内只放三段选择器，当前档位说明放在卡片外的 footer。
+  设置页「扫描选项」卡片内为一行 **「扫描模式」 + 右侧三段按钮**（快速 / 深度 / 极致），
+  说明放在卡片**外面下方**的 Section footer（系统默认浅灰小字，与首版一致，不再占白框内一行）。
 - **候选行里的胶囊不再只写一个数字**：改成「确认 / 高度嫌疑 / 可疑 + 分数」（如「高度嫌疑 70」），
   点击候选行弹出中文原因（`reasons`），列表里不再堆英文注释。
 - **复制 / 导出二合一**：结果页工具栏只有「复制」（精简 JSON + AI 提示词进剪贴板）与
@@ -177,11 +178,38 @@ CSStore / `LSApplicationProxy` 提供的本地化名称，再退到内置中文�
   回滚仍用「回滚全部」。
 - 设置页的日志 / 扫描历史每行只有一行（标题 + 时间等要点），不显示文件名，也不再排两行；
   分享入口放进左滑操作（不再在行尾放小图标）。
-- 日志历史记录、清空/拷贝当前日志、**扫描深度三档（快速 / 深度 / 极致）**、关于信息**全部收进「设置」**；
+- 日志历史记录、**扫描深度三档（快速 / 深度 / 极致）**、关于信息**全部收进「设置」**；
   扫描结果页负责搜索、导出/导入、标记、应用分组与执行锁定/回滚。
-- `AppModel.logs` 为 `[LogEntry]`，每条带 `HH:mm:ss` 生成时间，统一经 `appendLog(_:)` 写入（上限 300 条）；
-  首页终端窗只显示文本行，设置页日志文件详情显示逐条时间戳。
-- pathleak 的高频 inode / 容器读数只刷新进度行（`progress.current`），**不写进日志**，避免数百条重复行刷屏。
+- `AppModel.logs` 为 `[LogEntry]`，每条带生成时间，统一经 `appendLog(_:)` 写入（上限 300 条）；
+  首页终端窗只显示文本行（0.2.5 起不显示 `HH:mm:ss` 前缀），设置页日志文件详情仍显示逐条时间戳。
+- **0.2.5：日志从顶部开始向下排（Yoson 风格）**：列表贴顶排列，不再把整块内容压到窗口底部；
+  新日志到达时无动画滚到末尾（哨兵行），用户上滑回看旧日志时不会被强行拽回。
+- **0.2.5：日志窗是统一终端（不分层）**：环境/状态与日志使用同一字号、同一底色、同一左边距，
+  不再单独做灰底横幅与分隔线；日志行不带时间戳（错误红、实时进度青蓝、完成绿、其余主色），日志窗外不显示任何状态文字。
+- **0.2.7：日志窗抬头只有两行**：第一行 `iPhone18,4 · iOS 26.5.1`（机型 `hw.machine` 与系统版本**同一行**），
+  第二行只写当前环境状态 `当前环境已就绪……`（就绪时固定这句 + 六个点；准备中蓝、未就绪红），不显示软件版本、
+  AdSlayer 字样、CPU/内存/组、状态/条数。状态由 `AppModel.runtimeState` / `RuntimeState` 在启动、扫描、mint 成功与收尾时更新。
+- **0.2.8：打开 App 就做一次环境自检**：`runBootProbe()` 在磁盘数据加载完成后立刻后台执行，检查
+  `MCM` 内核接口、class-7 授权令牌，并用 `PathLeak` 以 `maxInode: 240_000` 做**浅概览**（不深入扫描任何容器），
+  逐行写入 `[boot]/[auth]/[leak]/[ok]` 审计日志，报告定位到的容器短码与「容器大类 N · 待深入检查」；
+  自检期间抬头第二行是 `当前环境检测中……`，通过后才显示 `当前环境已就绪……`。
+- **0.2.8：日志改为 `[tag]` 审计终端风格**：`[init]/[env]/[auth]/[leak]/[scan]/[ok]/[done]/[err]/[fail]` 前缀分流配色
+  （探测蓝、完成绿、失败红），扫描进度为 `[scan] 45/186 · 3F2A91C4`；日志窗不再有空态提示句。
+- **0.2.7：进度只在日志框里体现**：删掉「开始扫描」按钮上的绿色胶囊进度条与「✕ 取消」提示，扫描中只留一个
+  普通「取消扫描」行按钮；`applyProgress` 改为按 0.12s 节流、同一 done 只写一行的方式 `appendLog` 短进度日志
+  （`检测 45/186 · 3F2A91C4` / `定位 · 已找到 186 个`），日志窗逐行往下翻并靠底部哨兵无动画贴底跟随。
+  显示层 `LogWindow.displayText` 把超过 32 字的行截断加 `…`，落盘日志保留原文，保证窗口里每行都短、都看得见。
+- **0.2.6：打开 App 的本地加载过程不再晾着空窗口**：`AppModel.booting = true` 期间（`diskQueue` 读取本地日志/历史清单/锁记录）
+  首屏显示 `LaunchLoadingView`：盾牌图标 + AdSlayer + `ProgressView` +「正在加载本地数据…」，加载完成 `booting = false`
+  以 `.easeInOut(duration: 0.28)` 平滑切到 `TabView`（`ContentView` 用 `ZStack` + `.transition(.opacity)`）。
+  扫描开始日志新增两步说明：`正在载入本机环境 · iOS …`（系统版本）、`正在载入本机应用容器：N 个`（身份解析后）。
+- **0.2.5：扫描进度合到「开始扫描」胶囊按钮**：点击开始扫描后，原按钮位置变成胶囊形进度按钮，
+  绿色从左向右填充（填充被 `Capsule` 裁切，贴合上下半圆）；不再显示独立进度条、容器编号文案或单独取消按钮，
+  胶囊中央显示白色「✕ 取消」提示，点击胶囊即可取消扫描。
+- **0.2.5：扫描实时进度写进日志窗**：底部一条固定 id 的「实时进度行」原位改文案（0.25s 节流，不追加刷屏），
+  pathleak 阶段显示 `正在定位容器：已找到 N 个 · 已检查 …`，扫描阶段显示 `扫描进度 45/180 · 容器 3F2A…`，
+  收尾时变成 `扫描完成 180/180 · 576 个候选`；新日志插在进度行上方，进度行始终贴底。
+  里程碑仍走 `appendLog`（开始扫描 / 组 / 容器总数 / 应用身份 / 已逃逸 / 完成）。
 - **一次操作 = 一个日志文件**：扫描 / 导入 / 锁定 / 回滚从开始到结束的全部日志由
   `beginSession()` → `endSession(_:)` 通过 `LogArchive` 落盘到 `Documents/Logs/AdSlayer-<时间戳>-<短码>.log`
   （单文件自包含，不建 sidecar）。文件头部记录标题、起止时间与条目数，正文按 5 类分节：
@@ -192,12 +220,12 @@ CSStore / `LSApplicationProxy` 提供的本地化名称，再退到内置中文�
   以及成功导入的清单以完整 `ScanReport` JSON 存到 `Documents/Reports/AdSlayer-report-<时间戳>-<短码>.json`。
   注销设备（Respring）会杀掉所有 App 并清空内存，重启后 `AppModel.init()` 自动恢复最新一份，
   结果不再丢失。「设置 → 历史扫描清单」可点一条恢复为当前结果、分享该 JSON、左滑单条删除或全部删除；
-  分区内用自绘「左减号 · 数字 · 右加号」步进器调整保留份数（1–50，默认 10），超出自动清理最旧文件。
-- **三类日志/清单均可删除**：当前运行日志「清空当前日志」；历史日志单条/全部删除；历史扫描清单单条/全部删除。
-  全部删除均有二次确认；单条删除用左滑操作。
+  分区内用自绘步进器调整保留份数：**右边只有左减号 / 右加号两个按钮**（2 个按钮之间不再显示数字，当前份数只在上方「最多保存 N 份历史清单」里出现一次；1–50，默认 3），超出自动清理最旧文件。
+- **两类历史记录均可删除**：历史日志单条/全部删除；历史扫描清单单条/全部删除。
+  全部删除均有二次确认；单条删除用左滑操作。设置页不再提供「拷贝当前日志 / 清空当前日志」分区。
 - 版本号以 `scripts/gen_project.py` 的 `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` 为单一来源，
   `Config/Info.plist` 引用 `$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`；
-  每改一版递增一位。当前版本 **0.2.1**。
+  每改一版递增一位。当前版本 **0.2.9**。
 
 ## 主线程与性能（0.2.1 复查）
 
@@ -211,6 +239,58 @@ CSStore / `LSApplicationProxy` 提供的本地化名称，再退到内置中文�
 - `LogSession.categoryCount` 在创建时算一次；`ListView.lockSection` 的已标记统计只过滤一次。
 - 锁定 / 回滚 / 单条恢复：`mintAccessHandles` 返回空（没有沙盒扩展）时直接报错不出空跑；
   `Locker.rollback` 返回恢复失败的路径（chmod 失败不再当成功），失败记录保留在 lock-records 里可重试。
+
+## 0.2.5 修复（5 个 bug + 架构复查 + 布局回调）
+
+
+1. **扫描完成 / 进度再走一次时闪退**（根因）：`LogWindow` 旧实现是
+   `ScrollViewReader` + `LazyVStack` + `withAnimation(.easeOut) { proxy.scrollTo(last.id, anchor: .bottom) }`。
+   扫描完成的同一帧里 `ScanView` 把 `ProgressView` 分节切回按钮（整块 List 重新布局），同时追加多条日志触发
+   `scrollTo` 动画 → SwiftUI `AttributeGraph`（`_ViewCache.layout` / `IncrementalScrollable.makeTarget`）
+   在主线程崩溃。修复：去掉 `withAnimation` 与 `LazyVStack`（≤300 行改 `VStack`），滚动目标改成末尾
+   1pt 哨兵行 `Self.bottomID`，`DispatchQueue.main.async` 下一轮主循环无动画贴底；
+   `applyProgress` / `postStatus` 加 `guard scanning`，扫描结束后迟到的进度直接丢弃；
+   `applyFinished` / `applyCancelled` / `applyFailure` 加 `guard scanning` 防重复收尾。
+   顺带修掉三个并发隐患：`Locate.lastXattrError` 并发写 String 加锁；`AppIdentityLookup.proxyClass`
+   不再缓存静态变量（改每次 `NSClassFromString`）；`Locate.mintAccess` 改成带 `UUID` 令牌的
+   `installMintAccess` / `clearMintAccess`，旧扫描清理不会误清新扫描的钩子；
+   pathleak 进度 `Int(...)` 改 `Int(clamping:)` 防 inode 超界 trap。
+2. **日志框显示运行环境与状态（像 Python）**：`LogEnvironment` + `LogStatusKind`，日志窗顶部固定三行横幅
+   （版本/构建 · iOS · 机型 · 架构 / CPU 核数 · 内存 · App Group / 状态点 + 当前状态 + 日志条数）。
+3. **删除历史日志 / 历史扫描时重叠、虚化**：旧版左滑删除后 `List(.insetGrouped)` 对行消失做隐式动画，
+   iOS 26 会在残留左滑位移的行快照上叠下方行上推 + 毛玻璃 → 重叠/虚化。修复：所有历史删除（单条日志、
+   单条清单、全部删除）走 `deleteWithoutAnimation { ... }`（`withTransaction` + `disablesAnimations = true`），
+   并在设置页 `List` 上加 `.animation(nil, value: model.sessions)` / `.animation(nil, value: model.reportHistory)`。
+   顺带修掉 `LogArchive` 的 DateFormatter 跨线程共用问题（启动后台解析 + 主线程写日志）——统一加 `formatterLock`。
+4. **保留份数步进器**：去掉两个按钮中间的数字，右边只留 `−` / `+`。
+5. **日志框实时显示扫描进度**：见上「实时进度行」；扫描页进度区同时删掉 `done/total` 那行固定感很强的数字
+   （`Text("\(model.progress.done)/\(model.progress.total)")`），只留进度条 + 当前阶段文案
+   （0.2.5 起这两者合并成「开始扫描」胶囊按钮本身，见第 9 条）。
+
+6. **日志显示改成从上到下（Yoson 风格）**：`LogWindow` 不再把内容压在窗口底部，列表从顶部逐行向下排；
+   `onAppear` 直接落在顶部，仅当新日志/实时进度行变化时无动画滚到末尾哨兵，避免「从底下冒出来」的观感。
+7. **扫描模式做回首版布局**：设置页「扫描选项」里回到一行「扫描模式」+ 右侧三个分段按钮（快速 / 深度 / 极致），
+   当前档位的介绍放到这一行下面，不再把分段控件单独占满整行；同步更新 `lint.py` 与 `prepush_check.py` 守卫。
+8. **日志窗外部清空 + 去时间戳**：删掉日志卡片下方的 `v0.2.5 · iOS … · 状态` footer，环境信息只在窗内横幅；
+   日志行去掉 `HH:mm:ss` 前缀，只显示正文。
+9. **「开始扫描」按钮直接当进度条**：扫描中只在原按钮位置保留一个胶囊形按钮，内部用绿色从左向右填充进度，
+   不显示容器编号/注释，也没有第二条进度条或单独「取消扫描」按钮（点胶囊取消）。
+10. **模式说明移出白框**：设置页「扫描选项」的档位说明改为 Section footer，位于卡片外下方、系统浅灰小字。
+11. **日志窗统一，不分层**：去掉顶部环境横幅的灰底与分隔线，环境/状态三行与日志同字号、同底色、同左边距，
+    整个窗口是一个终端输出。
+12. **取消扫描可见**：扫描中的胶囊进度条中央显示白色「✕ 取消」，点胶囊即取消并回到「开始扫描」。
+13. **默认保留 3 份历史扫描清单**：`maxReportHistory` 首次默认值 10 → 3（仍可在设置页 1–50 调整）；
+    设置页移除「当前运行日志」分区（「拷贝当前日志」「清空当前日志」两个按钮）。
+
+**架构复查结论**（本轮已顺手加固的标 ✅，其余列为后续迭代项，未做大规模重构以免引入编译风险）：
+- `AppModel` 是 1000 行级别的「上帝对象」：UI 状态 + 扫描调度 + 磁盘历史 + 锁定/回滚 + 日志会话都在一个类里。
+  建议后续拆 `ScanCoordinator` / `HistoryStore` / `LockService` / `LiveLogStore`，本轮先收敛状态机（guard scanning、令牌化钩子）。
+- 全局可变静态状态（`Locate.mintAccess`、`Locate.lastXattrError`、`AppIdentityLookup.proxyClass`）✅ 已加锁/令牌化/去缓存。
+- `DateFormatter` 静态实例跨线程共用 ✅ 已加锁（`LogArchive`）；`ScanArchive` / `AppModel` 的 formatter 目前分别只在
+  `diskQueue` 或主线程使用，后续统一收进加锁 helper。
+- `Views.swift` 1260 行单文件（扫描页 / 设置页 / 结果页 / 组件）→ 建议按页面拆文件（需同步 `gen_project.py` 列表）。
+- `TabView` 两页常驻，`report` 发布时未选中的 `ListView` 也会重建 body（分组/过滤在主线程）→ 后续可让结果页延迟构建。
+- 离线验证只有 `scripts/scan_report.py` + 静态自检，没有单元测试；SwiftUI 行为只能在真机回归。
 
 ## 路径安全（可锁范围）
 
@@ -299,3 +379,58 @@ python3 scripts/prepush_check.py
 **本地 Linux 工具链只做 `-parse` 不做类型检查**，所以「语法能过但 CI 会炸」的三类问题
 （跨类型误调用、计算属性初值、部署目标 API）都必须在这道关卡内解决；每次推送编译前
 跑一次本脚本，并把新增的编译事故类型补进守卫里。
+
+## 0.2.6 改动
+
+1. **日志窗抬头不再显示软件版本**：`LogEnvironment` 由三行（`AdSlayer x.y.z (1) · iOS · 机型 · arm64` / CPU·内存·组 / 状态点 · 条数）收敛为两行：
+   `device`（手机型号，`hw.machine`，如 `iPhone18,4`）与 `system`（`iOS \(UIDevice.current.systemVersion)`）。
+   同步更新 `LogWindow` 头部（两行等宽小字，同字号、同底色、同左边距）、`ScanView.logEnvironment = LogEnvironment()`。
+2. **启动加载外壳 `LaunchLoadingView`**：`AppModel.init` 的 `diskQueue.async` 读完 `LogArchive.loadSessions()` /
+   `ScanArchive.loadItems()` / `ScanArchive.latestReport()` / `loadLockRecords()` 后回主线程填充并 `self.booting = false`；
+   `ContentView` 在 `booting` 时显示盾牌图标 + AdSlayer + 转圈进度 +「正在加载本地数据…」的 `LaunchLoadingView`，
+   以 `.easeInOut(duration: 0.28)` 淡入 `TabView`，不再出现“空日志窗”的白屏过程。
+3. **扫描日志补两步载入说明**：`startScan` 追加 `正在载入本机环境 · iOS …`（起始）与 `正在载入本机应用容器：N 个`（应用身份解析完成、容器并发扫描开始前）。
+4. 版本号 0.2.5 → 0.2.6（`gen_project.py`、`project.pbxproj`、`lint.py` 断言、`README.md`）；`lint.py` 去掉 `LogStatusKind` 守卫，
+   新增 `device`/`system` 两行抬头、`LaunchLoadingView`、`booting` 与「正在载入本机环境/本机应用容器」守卫，并禁止旧三行横幅字段回流。
+
+## 0.2.7 改动
+
+1. **抬头合并成一行**：`LogEnvironment` 由 `device` / `system` / `state` 三个字段改为 `deviceLine` + `state`；第一行
+   `deviceLine = deviceModelIdentifier() + " · iOS " + UIDevice.current.systemVersion`，第二行只显示环境状态。
+2. **第二行只写就绪状态**：`RuntimeState.ready = "当前环境已就绪……"`（六个点），`injecting = "当前环境准备中……"`，
+   `notInjected = "当前环境未就绪"`；不再出现 `AdSlayer · 已注入 · 环境就绪` 之类长串。
+3. **撤掉胶囊进度按钮**：`ScanView` 删除 `fraction` / `GeometryReader` / `Capsule` 绿色填充 / `✕ 取消` 提示，
+   扫描中改为一个普通 `Button("取消扫描")`（红色）；进度不再画在按钮上。
+4. **进度 = 日志框里往下翻的短日志**：`applyProgress` 不再 `setLiveLog` 原位刷新固定进度行（删除 `liveProgressID`、
+   `liveProgressText`），改为节流追加 `progressLogText`（`检测 N/M · 容器短码`、`定位 · 已找到 N 个`、`检测完成 N/N`）；
+   `LogWindow` 的 `onChange(of: entries.last?.id)` 每来一行无动画滚到哨兵行，保证最新检测位置可见。
+5. **日志不会太长**：扫描阶段所有里程碑文案压短（`开始扫描 · 深度档` / `载入环境 · iOS 26.5.1` / `载入容器 186 个` 等），
+   显示层再统一截断 32 字，落盘历史仍保留完整原文。
+6. 版本号 0.2.6 → 0.2.7；`lint.py` 去掉胶囊进度相关守卫，新增同行抬头、就绪文案、`displayText` 截断、
+   短进度日志、普通取消按钮与「禁止固定进度行回流」守卫。
+
+## 0.2.8 改动
+
+1. **去掉日志窗空态提示**：`LogWindow` 的空态不再显示「准备就绪，点开始扫描后日志会逐行下翻」，改成不渲染任何文字
+   （`if !entries.isEmpty`）。打开 App 时启动自检会立刻写日志，窗口不再有空白占位句。
+2. **「当前环境已就绪……」改为真实检查结果**：`runtimeState` 初始 `RuntimeState.probing`（`当前环境检测中……`，蓝色），
+   `init()` 不再按 `mcm == nil` 硬编码 ready；`diskQueue` 读完本地数据、 `booting = false` 后调用 `runBootProbe()`：
+   `MCM` 符号 → class-7 父目录 mint（当场释放）→ `PathLeak.children(maxInode: 240_000)` 浅概览，得到容器数量与
+   最后定位到的容器 8 位短码。逐行写入 `[boot] 内核接口 · worse_query`、`[auth] …`、`[leak] 定位 XXXXXXXX · 概览 N`、
+   `[ok] 容器大类 N · 待深入检查`，最后 `postProbeState(RuntimeState.ready)` 才把第二行切绿。失败时 `[fail]` + 未就绪。
+3. **开始扫描的日志高端化**：全部里程碑与操作日志统一 `[tag]` 前缀（审计 CLI 风格），例如
+   `[init] 深度 · 7L/12000E`、`[env] group.com.adslayer.shared`、`[auth] class-7 · 扩展消费中`、
+   `[leak] fsgetpath · 反查容器`、`[scan] 186 容器 · 并发 4`、`[done] 576 候选 · 186/186`；
+   进度行 `[scan] 45/186 · 3F2A91C4` / `[leak] 定位 · 已找到 186 个`；`LogWindow.color(for:)` 按前缀分色，
+   `LogArchive.LogCategory.of` 同步支持 `[tag]` 归档分节。仍保留 32 字显示层截断与底部哨兵贴底跟随。
+4. **预检与扫描互斥**：`probeAborted`（`cancelLock` 保护）在 `startScan` 时置 true，
+   `postProbeLog` / `postProbeState` 在 `!scanning && !probeAborted` 时才回写，避免迟到的预检日志混进扫描日志。
+5. 版本号 0.2.7 → 0.2.8；`lint.py` 新增启动自检、浅 inode 概览、`[tag]` 日志、无空态提示、禁止硬编码 ready 等守卫。
+
+## 0.2.9 改动
+
+1. **扫描日志不再重复机型 / 系统版本**：抬头 `LogEnvironment.deviceLine` 是这两项信息的唯一来源（随日志上滚），
+   删掉 `startScan` 开头的 `appendLog("[env] iOS \(systemVersion) · \(deviceName)")`；
+   `deviceName` / `systemVersion` 仍保留给报告元数据，不进入日志流。
+2. `lint.py` 去掉「扫描开始必须打印 `[env] iOS`」的正向守卫，新增 4 条负向守卫机型/版本/设备名回流；
+   版本号 0.2.8 → 0.2.9。
