@@ -112,17 +112,21 @@ Erosion 文件浏览器实际是把 xattr 返回的 **Bundle ID 直接当成容�
 
 ## 首页布局、导航、日志显示与版本管理
 
-- 底部胶囊导航只有**两页**：「扫描」与「结果」。设置入口在首页右上角圆形齿轮（结果页也提供同一入口）。
-- 首页仿 Erosion 真机截图：大标题 `AdSlayer` + `>_ 运行日志` 分区 + 双层圆角终端窗
-  (`LogWindow`，外层 30 圆角卡片、内层 22 圆角终端区，300 高可上下滑动，13pt 等宽纯文本逐行上推，
-  最新一条在最下方自动滚底) + 日志下方灰色小字状态行（`v0.2.0 · iOS … (iPhone18,4) · 状态`，
-  **不单独成框**) + `⚙ 快捷操作` 橙色按钮卡片（开始/重新扫描、注销设备、查看结果）。
-  自适应深浅色（黑/浅灰底、深灰/白卡片、橙色强调）。
+- **根视图直接采用 Erosion 的 UI 源码结构**：`ContentView` 是原生 `TabView` + `.tabItem`
+  （两页：「扫描」/「结果」），iOS 26 由系统绘制悬浮 Liquid Glass 标签栏，不再自绘底部胶囊按钮。
+- 每页各自 `NavigationStack` + `List(.insetGrouped)`（Erosion `ContentView` / `TweaksView` 结构）：
+  首页 `HeaderLabel("日志", symbol: "apple.terminal")` 分区里是 `LogWindow` 套用 Erosion 的
+  `TerminalPlatter`（250 高、`Color(.quaternarySystemFill)`、`terminalRad` 圆角终端底板），
+  footer 为日志下方灰色小字状态行（`v0.2.0 · iOS … (iPhone18,4) · 状态`，**不单独成框**）；
+  `HeaderLabel("操作", symbol: "gear")` 分区为原生 List 行按钮（开始/重新扫描、注销设备、查看结果）。
+  设置入口是首页 toolbar 右上角齿轮 → `.sheet` 的 `SettingsView`（Erosion `SettingsView` 的
+  `List` + `HeaderLabel` 分区 + `ToolbarLabel` 关闭按钮结构）。
+- 组件结构移植自 `/tmp/Erosion` 源码：`HeaderLabel`（`App/UI/Lists/HeaderLabel.swift`）、
+  `TerminalPlatter`（`App/UI/Lists/TerminalPlatter.swift`）、`ToolbarLabel`
+  （`App/UI/Interactions/ToolbarLabel.swift`）；已移除自定义 `eros*` 配色与自定义字号体系，
+  全部回到系统 List / Section / footer 样式。
 - **日志窗口严格单行**：`lineLimit(1)` + `fixedSize(horizontal: true, vertical: false)` + 窗口右缘裁切，
   每行只对应一条日志，超长内容向右延伸并隐藏，不换行、不折叠、不产生横向滚动条。
-- **字体层级**：`Font.eros*` 统一 iOS 原生字重与字号（48pt 粗体大标题 / 23pt medium 分区标题 /
-  21pt medium 操作行 / 13pt 等宽终端 / subheadline 列表标题 / caption2 等宽数字与状态小字），
-  界面用系统无衬线，等宽只给日志与数字，行高固定，避免网页式粗细混排。
 - 日志历史记录、清空/拷贝当前日志、深度扫描开关、关于信息**全部收进「设置」**；
   扫描结果页负责搜索、导出/导入、标记、应用分组与执行锁定/回滚。
 - `AppModel.logs` 为 `[LogEntry]`，每条带 `HH:mm:ss` 生成时间，统一经 `appendLog(_:)` 写入（上限 300 条）；

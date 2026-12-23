@@ -262,26 +262,33 @@ if 'model.logs.append(' in views:
 for raw in ['ForEach(model.logs', 'ForEach(Array(model.logs']:
     if raw in views:
         spec_fail.append('Views.swift: raw log dump must be replaced by session-packed SessionLogSection')
+# UI 必须直接采用 Erosion 的 UI 源码结构与组件（原生 TabView / HeaderLabel / TerminalPlatter / ToolbarLabel）。
 for needle, desc in [
-    ('struct SectionTitle: View', 'Erosion-style section title'),
-    ('SectionTitle(title: "运行日志", symbol: "terminal")', 'Erosion-style running log section'),
-    ('SectionTitle(title: "快捷操作", symbol: "gearshape")', 'Erosion-style quick actions section'),
-    ('Color.erosOuterCard', 'Erosion-style outer rounded card'),
-    ('Color.erosInnerCard', 'Erosion-style inner terminal platter'),
-    ('struct LogWindow: View', 'home fixed log window'),
+    ('TabView(selection: $model.selectedTab)', 'native TabView root (iOS 26 floating Liquid Glass tab bar)'),
+    ('.tabItem {', 'native tabItem labels'),
+    ('.tag(0)', 'first tab tag'),
+    ('.tag(1)', 'second tab tag'),
+    ('struct HeaderLabel: View', 'Erosion HeaderLabel component'),
+    ('struct TerminalPlatter: ViewModifier', 'Erosion TerminalPlatter component'),
+    ('struct ToolbarLabel: View', 'Erosion ToolbarLabel component'),
+    ('.modifier(TerminalPlatter())', 'log window must sit inside Erosion TerminalPlatter'),
+    ('Color(.quaternarySystemFill)', 'Erosion terminal platter fill'),
+    ('struct LogWindow: View, Equatable', 'log window must skip re-render when entries are unchanged'),
+    ('LogWindow(entries: model.logs).equatable()', 'log window must be wrapped in .equatable()'),
     ('ScrollViewReader', 'auto-scroll log window to newest entry'),
-    ('.frame(height: windowHeight)', 'home log window must have a fixed height'),
+    ('.clipShape(RoundedRectangle(cornerRadius: terminalRad))', 'home log window must clip overflowing lines'),
     ('proxy.scrollTo(last.id, anchor: .bottom)', 'newest log must sit at the bottom'),
     ('.lineLimit(1)', 'home log lines must never wrap'),
     ('.fixedSize(horizontal: true, vertical: false)', 'home log lines must clip at the right edge instead of wrapping'),
-    ('.clipShape(RoundedRectangle(cornerRadius: 22))', 'home log window must clip overflowing lines'),
-    ('static let erosTerminal', 'iOS-native typography scale'),
+    ('CachedSystemInfo.appVersion', 'version/model lookup must be cached outside body'),
+    ('NavigationStack {', 'Erosion NavigationStack-per-tab structure'),
+    ('.navigationTitle("AdSlayer")', 'home navigation title'),
+    ('.listStyle(.insetGrouped)', 'Erosion insetGrouped list style'),
+    ('HeaderLabel("日志", symbol: "apple.terminal")', 'Erosion-style log section header'),
+    ('HeaderLabel("操作", symbol: "gear")', 'Erosion-style actions section header'),
     ('private var statusLine: String', 'status must be a small caption under the log, not a separate box'),
-    ('actionRow("注销设备 (Respring)")', 'home must have a real respring button'),
+    ('Button("注销设备 (Respring)")', 'home must have a real respring button'),
     ('model.respringRequested = true', 'respring button must trigger the respring sheet'),
-    ('if model.selectedTab == 0', 'two-page root navigation'),
-    ('tabButton(title: "扫描"', 'first page tab'),
-    ('tabButton(title: "结果"', 'second page tab'),
     ('struct SettingsView: View', 'settings sheet'),
     ('struct SessionLogSection: View', 'session-packed log section in settings'),
     ('struct ReportHistorySection: View', 'settings must present persistent scan-report history'),
@@ -290,23 +297,30 @@ for needle, desc in [
     ('model.deleteReportHistory(item)', 'individual scan report deletion'),
     ('model.deleteAllLogSessions()', 'delete all log files with confirmation'),
     ('model.deleteAllReportHistory()', 'delete all scan reports with confirmation'),
-    ('Text("日志历史记录")', 'settings must present one log file per operation'),
+    ('HeaderLabel("日志历史记录", symbol: "doc.text")', 'settings must present one log file per operation'),
     ('SessionDetailView(session: session)', 'tap a session to reveal its categorized entries'),
     ('LogArchive.groupedEntries(session.entries)', 'session detail must group entries by category inside one file'),
     ('LogArchive.share(url)', 'session detail must be able to share the single log file'),
     ('LogEntryRow(entry: entry, compact: false)', 'session detail must render separate timestamped rows'),
-    ('Text("执行锁定")', 'lock actions merged into results page'),
+    ('HeaderLabel("执行锁定", symbol: "lock")', 'lock actions merged into results page'),
     ('建议先注销设备清空后台再执行', 'lock confirmation must remind the user to respring first'),
-    ('struct LogWindow: View, Equatable', 'log window must skip re-render when entries are unchanged'),
-    ('LogWindow(entries: model.logs).equatable()', 'log window must be wrapped in .equatable()'),
-    ('CachedSystemInfo.appVersion', 'version/model lookup must be cached outside body'),
-
     ('private struct AppBucket: Identifiable', 'candidate list must group by app'),
     ('groupedCandidates(', 'candidate list must use app grouping'),
     ('DisclosureGroup', 'app groups must be collapsible'),
 ]:
     if needle not in views:
         spec_fail.append('Views.swift missing: ' + desc)
+
+# 负向守卫：不允许退回自绘底部胶囊导航 / 自造配色 / 旧字号体系。
+for banned, desc in [
+    ('tabButton(title:', 'custom fake bottom tab bar must not come back'),
+    ('bottomBar', 'custom fake bottom bar must not come back'),
+    ('erosOuterCard', 'custom color palette must not come back'),
+    ('erosBackground', 'custom background palette must not come back'),
+    ('Font.eros', 'custom font scale must not come back'),
+]:
+    if banned in views:
+        spec_fail.append('Views.swift must not reintroduce: ' + desc)
 
 scanner = open(os.path.join(SRC, 'AdSlayerCore', 'Scanner.swift'), encoding='utf-8').read()
 for needle, desc in [

@@ -32,127 +32,100 @@ private func deviceModelIdentifier() -> String {
     CachedSystemInfo.modelIdentifier ?? UIDevice.current.model
 }
 
-/// Erosion 风格配色：自适应深浅色（黑 / 浅灰底、双层圆角卡片、橙色强调）。
-private extension Color {
-    static let erosBackground = Color(uiColor: UIColor { t in
-        t.userInterfaceStyle == .dark
-            ? UIColor(red: 0, green: 0, blue: 0, alpha: 1)
-            : UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1)
-    })
-    static let erosOuterCard = Color(uiColor: UIColor { t in
-        t.userInterfaceStyle == .dark
-            ? UIColor(red: 0.110, green: 0.110, blue: 0.118, alpha: 1)
-            : UIColor(red: 1, green: 1, blue: 1, alpha: 1)
-    })
-    static let erosInnerCard = Color(uiColor: UIColor { t in
-        t.userInterfaceStyle == .dark
-            ? UIColor(red: 0.173, green: 0.173, blue: 0.180, alpha: 1)
-            : UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1)
-    })
-    static let erosAccent = Color(uiColor: UIColor { t in
-        t.userInterfaceStyle == .dark
-            ? UIColor(red: 1, green: 0.624, blue: 0.039, alpha: 1)
-            : UIColor(red: 1, green: 0.584, blue: 0.0, alpha: 1)
-    })
+// MARK: - Erosion UI 组件（移植自 /tmp/Erosion 源码）
+
+/// 移植自 Erosion `App/UI/Lists/HeaderLabel.swift`。
+struct HeaderLabel: View {
+    var label: String
+    var symbol: String
+
+    init(_ label: String, symbol: String) {
+        self.label = label
+        self.symbol = symbol
+    }
+
+    var body: some View {
+        if #available(iOS 19.0, *) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .frame(width: 22, alignment: .center)
+                Text(label)
+            }
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .frame(width: 18, alignment: .center)
+                Text(label)
+            }
+        }
+    }
 }
 
-/// iOS 原生字体层级：界面文案用系统无衬线，等宽只给日志、时间戳与数字，
-/// 行高与字重分级固定，避免网页式的粗细混排。
-private extension Font {
-    static let erosHero = Font.system(size: 48, weight: .bold)
-    static let erosSection = Font.system(size: 23, weight: .medium)
-    static let erosAction = Font.system(size: 21, weight: .medium)
-    static let erosTerminal = Font.system(size: 13, design: .monospaced)
-    static let erosStatus = Font.caption2
-    static let erosRowTitle = Font.subheadline.weight(.medium)
-    static let erosRowMeta = Font.caption2.monospacedDigit()
-    static let erosGroupTitle = Font.subheadline.weight(.semibold)
-    static let erosDetail = Font.footnote
-    static let erosFootnote = Font.footnote
+/// 移植自 Erosion `App/UI/Lists/TerminalPlatter.swift`：固定高度 + 系统填充色圆角底板。
+var terminalRad: CGFloat {
+    if #available(iOS 19.0, *) { return 22 } else { return 14 }
 }
 
-// MARK: - Two-page root navigation
+struct TerminalPlatter: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(height: 250)
+            .padding(.horizontal)
+            .background(Color(.quaternarySystemFill), in: .rect(cornerRadius: terminalRad))
+    }
+}
 
-/// 两页底部胶囊导航：首页扫描 / 扫描结果。设置、日志等全部收进首页右上角齿轮。
+/// 移植自 Erosion `App/UI/Interactions/ToolbarLabel.swift`。
+struct ToolbarLabel: View {
+    var label: String
+    var symbol: String
+
+    init(_ label: String, symbol: String) {
+        self.label = label
+        self.symbol = symbol
+    }
+
+    var body: some View {
+        if #available(iOS 19.0, *) {
+            Label(label, systemImage: symbol)
+                .labelStyle(.iconOnly)
+        } else {
+            Text(label)
+        }
+    }
+}
+
+// MARK: - 根视图：原生 TabView（iOS 26 悬浮标签栏）
+
+/// 两页：首页（扫描）/ 结果。使用原生 `TabView` + `.tabItem`，
+/// iOS 26 上由系统绘制悬浮 Liquid Glass 标签栏，不再自绘底部胶囊。
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            Group {
-                if model.selectedTab == 0 {
-                    ScanView()
-                } else {
-                    ListView()
+        TabView(selection: $model.selectedTab) {
+            ScanView()
+                .tabItem {
+                    Label("扫描", systemImage: "house")
                 }
-            }
-            bottomBar
+                .tag(0)
+            ListView()
+                .tabItem {
+                    Label("结果", systemImage: "list.bullet")
+                }
+                .tag(1)
         }
-        .background(Color.erosBackground.ignoresSafeArea())
-    }
-
-    private var bottomBar: some View {
-        HStack(spacing: 4) {
-            tabButton(title: "扫描", symbol: "house.fill", tag: 0)
-            tabButton(title: "结果", symbol: "list.bullet", tag: 1)
-        }
-        .padding(6)
-        .background(Color.erosOuterCard, in: Capsule())
-        .padding(.horizontal, 48)
-        .padding(.top, 8)
-        .padding(.bottom, 16)
-    }
-
-    private func tabButton(title: String, symbol: String, tag: Int) -> some View {
-        let active = model.selectedTab == tag
-        return Button {
-            model.selectedTab = tag
-        } label: {
-            VStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.system(size: 20, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .foregroundStyle(active ? Color.erosAccent : Color.primary)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(active ? Color.erosInnerCard : Color.clear, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
     }
 }
 
-// MARK: - Shared section chrome
+// MARK: - 日志窗口（Erosion LogView 结构 + 单行裁切）
 
-/// Erosion 式分区标题：图标 + 大字灰色标题，不强制大写。
-private struct SectionTitle: View {
-    let title: String
-    let symbol: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .frame(width: 26, alignment: .center)
-            Text(title)
-        }
-        .font(.erosSection)
-        .foregroundStyle(.secondary)
-        .textCase(nil)
-    }
-}
-
-// MARK: - Log window (Erosion terminal platter)
-
-/// Erosion 风格日志窗口：外层大圆角卡片 + 内层圆角终端区，等宽纯文本逐行上推，
-/// 最新一条在最下方，固定高度且可上下滑动。
-/// 每行严格只显示一条日志且不换行：超长内容向右延伸并被窗口右边界裁切。
+/// Erosion `LogView` 的终端窗：放在首页 List Section 里，由 `TerminalPlatter` 给固定高度、
+/// 圆角与系统填充底板。每行严格只显示一条日志且不换行：超长内容向右延伸并被右缘裁切。
+/// `Equatable` 让进度刷新（日志数组不变）时跳过整个窗口重排。
 struct LogWindow: View, Equatable {
     let entries: [LogEntry]
-    private let windowHeight: CGFloat = 300
-    private let lineHeight: CGFloat = 19
 
-    /// 进度刷新不应把整个日志窗口重排：只有日志数组变化时才重新求值 body。
     static func == (lhs: LogWindow, rhs: LogWindow) -> Bool {
         lhs.entries == rhs.entries
     }
@@ -163,39 +136,39 @@ struct LogWindow: View, Equatable {
                 LazyVStack(alignment: .leading, spacing: 3) {
                     if entries.isEmpty {
                         Text("[*] 等待操作… 开始扫描后运行日志会在这里逐行出现")
-                            .font(.erosTerminal)
+                            .font(.system(size: 10, weight: .regular, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                            .frame(height: lineHeight, alignment: .leading)
                     } else {
                         ForEach(entries) { entry in
                             Text(entry.text)
-                                .font(.erosTerminal)
+                                .font(.system(size: 10, weight: .regular, design: .monospaced))
                                 .foregroundStyle(entry.text.hasPrefix("ERROR") || entry.text.hasPrefix("错误")
                                                  ? Color.red : Color.primary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
-                                .frame(height: lineHeight, alignment: .leading)
                                 .textSelection(.enabled)
                                 .id(entry.id)
                         }
                     }
                 }
-                .padding(16)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: windowHeight)
-            .clipShape(RoundedRectangle(cornerRadius: 22))
-            .background(Color.erosInnerCard, in: RoundedRectangle(cornerRadius: 22))
+            .clipShape(RoundedRectangle(cornerRadius: terminalRad))
             .onAppear { scrollToBottom(proxy) }
             // 观察最后一条的 id 而不是 count：日志达到 300 条上限后 count 不再变化，
             // 但新日志仍应把窗口滚到底部。
             .onChange(of: entries.last?.id) { _ in scrollToBottom(proxy) }
         }
-        .padding(12)
-        .background(Color.erosOuterCard, in: RoundedRectangle(cornerRadius: 30))
-        .padding(.horizontal, 16)
+        .contextMenu {
+            Button {
+                UIPasteboard.general.string = entries.map(\.text).joined(separator: "\n")
+            } label: {
+                Label("拷贝日志", systemImage: "doc.on.doc")
+            }
+        }
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
@@ -206,7 +179,7 @@ struct LogWindow: View, Equatable {
     }
 }
 
-// MARK: - Session-packed logs (Settings)
+// MARK: - 会话日志（设置页）
 
 /// One complete operation = one self-contained .log file. Settings lists one
 /// row per file; tapping reveals its categorized sections inside that file.
@@ -218,7 +191,8 @@ struct SessionLogSection: View {
         Section {
             if model.sessions.isEmpty {
                 Text("暂无日志文件。扫描、导入、锁定或回滚从开始到结束后会各生成一个日志文件。")
-                    .font(.erosFootnote).foregroundStyle(.secondary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             } else {
                 ForEach(model.sessions) { session in
                     NavigationLink {
@@ -226,11 +200,11 @@ struct SessionLogSection: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(session.title)
-                                .font(.erosRowTitle)
+                                .font(.subheadline.weight(.medium))
                                 .lineLimit(1)
                             HStack(spacing: 6) {
                                 Text(session.timeRangeText)
-                                    .font(.erosRowMeta)
+                                    .font(.caption2.monospacedDigit())
                                 Text("· \(session.entries.count) 条明细 · \(session.categoryCount) 类")
                                     .font(.caption2)
                             }
@@ -249,14 +223,13 @@ struct SessionLogSection: View {
             }
         } header: {
             HStack {
-                Text("日志历史记录")
+                HeaderLabel("日志历史记录", symbol: "doc.text")
                 Spacer()
                 if !model.sessions.isEmpty {
                     Button("全部删除") { confirmClearAll = true }
                         .font(.caption.weight(.medium))
                 }
             }
-            .textCase(nil)
         } footer: {
             Text("一次操作从开始到结束的全部日志只写进同一个文件；文件内按 5 类分节。左滑单条删除，或全部删除。")
         }
@@ -274,11 +247,12 @@ struct ReportHistorySection: View {
         Section {
             Stepper(value: $model.maxReportHistory, in: 1...50) {
                 Text("最多保存 \(model.maxReportHistory) 份历史清单")
-                    .font(.erosRowTitle)
+                    .font(.subheadline.weight(.medium))
             }
             if model.reportHistory.isEmpty {
                 Text("暂无历史扫描清单。扫描完成、取消后保留部分结果或导入清单时会各存一份，注销设备后仍可恢复。")
-                    .font(.erosFootnote).foregroundStyle(.secondary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             } else {
                 ForEach(model.reportHistory) { item in
                     HStack(spacing: 6) {
@@ -288,11 +262,11 @@ struct ReportHistorySection: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("\(item.candidateCount) 项 · \(item.modeText)")
-                                    .font(.erosRowTitle)
+                                    .font(.subheadline.weight(.medium))
                                     .lineLimit(1)
                                 HStack(spacing: 6) {
                                     Text(item.timeText)
-                                        .font(.erosRowMeta)
+                                        .font(.caption2.monospacedDigit())
                                     Text("· 已标记 \(item.flaggedCount) 项")
                                         .font(.caption2)
                                 }
@@ -322,14 +296,13 @@ struct ReportHistorySection: View {
             }
         } header: {
             HStack {
-                Text("历史扫描清单")
+                HeaderLabel("历史扫描清单", symbol: "clock.arrow.circlepath")
                 Spacer()
                 if !model.reportHistory.isEmpty {
                     Button("全部删除") { confirmClearAll = true }
                         .font(.caption.weight(.medium))
                 }
             }
-            .textCase(nil)
         } footer: {
             Text("清单保存在应用文档目录（非内存），注销设备或重启后仍在；点一条恢复为当前结果，左滑单条删除。超过上限自动清理最旧的一份。")
         }
@@ -348,9 +321,10 @@ private struct SessionDetailView: View {
             if groups.isEmpty {
                 Section {
                     Text("这次操作没有产生明细日志。")
-                        .font(.erosFootnote).foregroundStyle(.secondary)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 } header: {
-                    Text(session.title)
+                    HeaderLabel(session.title, symbol: "doc.text")
                 }
             } else {
                 ForEach(groups) { group in
@@ -360,7 +334,6 @@ private struct SessionDetailView: View {
                         }
                     } header: {
                         Text("【\(group.category.rawValue)】\(group.category.title)（\(group.entries.count) 条）")
-                            .textCase(nil)
                     }
                 }
             }
@@ -368,7 +341,7 @@ private struct SessionDetailView: View {
                 LabeledContent("文件", value: session.fileName)
                 LabeledContent("明细", value: "\(session.entries.count) 条 / \(groups.count) 类")
             } header: {
-                Text("日志文件")
+                HeaderLabel("日志文件", symbol: "info.circle")
             }
         }
         .listStyle(.insetGrouped)
@@ -408,7 +381,7 @@ struct LogEntryRow: View {
             Text(entry.text)
                 .font(compact
                       ? Font.system(size: 10, design: .monospaced)
-                      : Font.erosDetail)
+                      : .footnote)
                 .foregroundStyle(isError ? .red : .primary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -422,7 +395,7 @@ struct LogEntryRow: View {
     }
 }
 
-// MARK: - Home / Scan (Erosion-style)
+// MARK: - 首页（Erosion ContentView 结构）
 
 struct ScanView: View {
     @EnvironmentObject var model: AppModel
@@ -438,112 +411,65 @@ struct ScanView: View {
         "v\(appVersionText()) · iOS \(UIDevice.current.systemVersion) (\(deviceModelIdentifier())) · \(model.status)"
     }
 
-    @ViewBuilder
-    private var quickActions: some View {
-        VStack(spacing: 0) {
-            if model.scanning {
-                actionRow("取消扫描") { model.cancelScan() }
-                Divider().padding(.leading, 20)
-                VStack(alignment: .leading, spacing: 8) {
-                    ProgressView(value: fraction).tint(Color.erosAccent)
-                    if !model.progress.current.isEmpty {
-                        Text(model.progress.current)
-                            .font(.erosFootnote).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Text("\(model.progress.done)/\(model.progress.total)")
-                        .font(.erosRowMeta).foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-            } else {
-                actionRow(model.report == nil ? "开始扫描" : "重新扫描") {
-                    model.startScan(deep: deepScan)
-                }
-                Divider().padding(.leading, 20)
-                actionRow("注销设备 (Respring)") {
-                    confirmRespring = true
-                }
-                if let r = model.report, !r.candidates.isEmpty {
-                    Divider().padding(.leading, 20)
-                    actionRow("扫描结果（\(r.candidates.count) 项）") {
-                        model.selectedTab = 1
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .background(Color.erosOuterCard, in: RoundedRectangle(cornerRadius: 30))
-        .padding(.horizontal, 16)
-    }
-
-    private func actionRow(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.erosAction)
-                .foregroundStyle(Color.erosAccent)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 15)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
     var body: some View {
         NavigationStack {
-            ZStack(alignment: .topTrailing) {
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("AdSlayer")
-                            .font(.erosHero)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, 56)
-                            .padding(.horizontal, 24)
+            List {
+                Section {
+                    LogWindow(entries: model.logs).equatable()
+                        .modifier(TerminalPlatter())
+                } header: {
+                    HeaderLabel("日志", symbol: "apple.terminal")
+                } footer: {
+                    Text(statusLine)
+                        .font(.caption2)
+                        .lineLimit(1)
+                }
 
-                        SectionTitle(title: "运行日志", symbol: "terminal")
-                            .padding(.top, 30)
-                            .padding(.bottom, 14)
-
-                        LogWindow(entries: model.logs).equatable()
-
-                        Text(statusLine)
-                            .font(.erosStatus)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 24)
-                            .padding(.top, 10)
-                            .lineLimit(1)
-
-                        SectionTitle(title: "快捷操作", symbol: "gearshape")
-                            .padding(.top, 28)
-                            .padding(.bottom, 14)
-
-                        quickActions
-
-                        Text("注销设备会关闭全部后台 App 的缓存文件句柄；扫描结果已自动保存到历史清单，注销后仍可恢复。历史清单、日志历史记录与扫描选项在右上角设置中。")
-                            .font(.erosFootnote)
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 24)
-                            .padding(.top, 12)
-                            .lineLimit(4)
-
-                        Spacer(minLength: 24)
+                Section {
+                    if model.scanning {
+                        Button("取消扫描") { model.cancelScan() }
+                        VStack(alignment: .leading, spacing: 8) {
+                            ProgressView(value: fraction)
+                            if !model.progress.current.isEmpty {
+                                Text(model.progress.current)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Text("\(model.progress.done)/\(model.progress.total)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        Button(model.report == nil ? "开始扫描" : "重新扫描") {
+                            model.startScan(deep: deepScan)
+                        }
+                        Button("注销设备 (Respring)") { confirmRespring = true }
+                        if let r = model.report, !r.candidates.isEmpty {
+                            Button("查看结果（\(r.candidates.count) 项）") {
+                                model.selectedTab = 1
+                            }
+                        }
+                    }
+                } header: {
+                    HeaderLabel("操作", symbol: "gear")
+                } footer: {
+                    Text("注销设备会关闭全部后台 App 的缓存文件句柄；扫描结果已自动保存到历史清单，注销后仍可恢复。历史清单、日志历史记录与扫描选项在右上角设置中。")
+                }
+            }
+            .navigationTitle("AdSlayer")
+            .listStyle(.insetGrouped)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Label("Settings", systemImage: "gear")
+                            .labelStyle(.iconOnly)
                     }
                 }
-
-                Button {
-                    showSettings = true
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 23, weight: .medium))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: 52, height: 52)
-                        .background(Color.erosOuterCard, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .padding(.trailing, 20)
-                .padding(.top, 52)
             }
-            .background(Color.erosBackground.ignoresSafeArea())
             .sheet(isPresented: $showSettings) {
                 SettingsView()
             }
@@ -565,7 +491,7 @@ struct ScanView: View {
     }
 }
 
-// MARK: - Settings (session logs + options + about)
+// MARK: - 设置（Erosion SettingsView 结构）
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
@@ -585,7 +511,7 @@ struct SettingsView: View {
                     Toggle("深度扫描", isOn: $deepScan)
                         .disabled(model.scanning)
                 } header: {
-                    Text("扫描选项")
+                    HeaderLabel("扫描选项", symbol: "magnifyingglass")
                 } footer: {
                     Text("深度扫描：深度 6 层 / 每容器 12000 项；默认：4 层 / 4000 项。")
                 }
@@ -599,7 +525,7 @@ struct SettingsView: View {
                         showClearConfirm = true
                     }
                 } header: {
-                    Text("当前运行日志")
+                    HeaderLabel("当前运行日志", symbol: "doc.on.doc")
                 }
 
                 Section {
@@ -608,7 +534,7 @@ struct SettingsView: View {
                     LabeledContent("App Group", value: model.appGroup)
                     LabeledContent("状态", value: model.status)
                 } header: {
-                    Text("关于")
+                    HeaderLabel("关于", symbol: "info.circle")
                 } footer: {
                     Text("注销设备属于用户空间 WebKit 渲染压力机制，不是稳定的 Apple API，可能随 iOS 更新失效，并会关闭所有 App。")
                 }
@@ -619,7 +545,7 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { dismiss() } label: {
-                        Label("关闭", systemImage: "xmark").labelStyle(.iconOnly)
+                        ToolbarLabel("关闭", symbol: "xmark")
                     }
                 }
             }
@@ -645,7 +571,7 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - Results (list / export / lock)
+// MARK: - 结果页（列表 / 导出 / 锁定）
 
 /// One candidate folder row inside an app group (split out so the List body
 /// type-checks fast). Shows the path relative to the app's data container.
@@ -669,7 +595,7 @@ struct CandidateRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: "folder.fill").foregroundStyle(.tint)
-                Text(relativeFolder).font(.erosRowTitle).lineLimit(1)
+                Text(relativeFolder).font(.subheadline.weight(.medium)).lineLimit(1)
                 Spacer()
                 Text("\(candidate.score)")
                     .font(.caption.monospacedDigit().weight(.semibold))
@@ -682,7 +608,7 @@ struct CandidateRow: View {
                 }
             }
             Text("\(candidate.fileCount) 个文件 · \(sizeText)")
-                .font(.erosRowMeta).foregroundStyle(.secondary)
+                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
     }
@@ -699,7 +625,6 @@ private struct AppBucket: Identifiable {
 struct ListView: View {
     @EnvironmentObject var model: AppModel
     @State private var showImporter = false
-    @State private var showSettings = false
     @State private var onlyFlagged = false
     @State private var confirmLock = false
     @State private var query = ""
@@ -807,13 +732,7 @@ struct ListView: View {
                             }
                         }
                         .disabled(model.importing || model.scanning)
-                        Button { showSettings = true } label: {
-                            Label("设置", systemImage: "gearshape").labelStyle(.iconOnly)
-                        }
                     }
-                }
-                .sheet(isPresented: $showSettings) {
-                    SettingsView()
                 }
                 .fileImporter(isPresented: $showImporter,
                               allowedContentTypes: [.json, .plainText]) { result in
@@ -850,7 +769,7 @@ struct ListView: View {
                 section(r)
                 lockSection
             } else {
-                emptyRow(title: "还没有扫描结果", subtitle: "先到「扫描」页开始扫描，或在右上角设置中恢复历史清单")
+                emptyRow(title: "还没有扫描结果", subtitle: "先到「扫描」页开始扫描，或在设置中恢复历史清单")
             }
         }
     }
@@ -907,20 +826,20 @@ struct ListView: View {
                             Image(systemName: "app.badge").foregroundStyle(.tint)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(bucket.title)
-                                    .font(.erosGroupTitle).lineLimit(1)
+                                    .font(.subheadline.weight(.semibold)).lineLimit(1)
                                 if let bid = bucket.bundleId, bid != bucket.title {
-                                    Text(bid).font(.erosRowMeta)
+                                    Text(bid).font(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Text("\(bucket.items.count) 个文件夹 · \(formatBytes(bytes))")
-                                    .font(.erosRowMeta).foregroundStyle(.tertiary)
+                                    .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                             }
                         }
                     }
                 }
             }
         } header: {
-            Text("按应用分组 · \(r.candidates.count) 项（\(formatBytes(totalBytes))）· 已标记 \(flagged.count) 项（\(formatBytes(flaggedBytes))）")
+            HeaderLabel("按应用分组 · \(r.candidates.count) 项（\(formatBytes(totalBytes))）· 已标记 \(flagged.count) 项（\(formatBytes(flaggedBytes))）", symbol: "square.grid.2x2")
         } footer: {
             if visible.count != r.candidates.count {
                 Text("当前显示 \(visible.count) 项 / \(buckets.count) 个应用")
@@ -948,12 +867,11 @@ struct ListView: View {
                     }
                 }
             }
-            .buttonStyle(.borderedProminent)
             .disabled(flaggedNow.isEmpty || model.locking || model.scanning)
             Button("回滚全部（恢复权限）") { model.rollbackLocks() }
                 .disabled(model.lockRecords.isEmpty || model.locking || model.scanning)
         } header: {
-            Text("执行锁定")
+            HeaderLabel("执行锁定", symbol: "lock")
         } footer: {
             Text("锁死 = 清空目录内容 + 写入只读占位文件 + chmod 0555。建议先注销设备清空后台再执行；对纯联网实时下发的广告无效。")
         }
@@ -975,7 +893,7 @@ struct ListView: View {
                     }
                 }
             } header: {
-                Text("已锁记录（最近 \(recentRecords.count) 条）")
+                HeaderLabel("已锁记录（最近 \(recentRecords.count) 条）", symbol: "clock.arrow.circlepath")
             } footer: {
                 Text("「恢复」只还原该目录的权限；已清空的内容无法恢复。")
             }
