@@ -285,8 +285,17 @@ python3 scripts/prepush_check.py
 1. `scripts/gen_project.py` 重新生成工程通过（Sources 清单与 pbxproj 一致）；
 2. `scripts/lint.py` 规范守卫通过；
 3. `swiftc -parse` 全部 Swift 源文件语法通过；
-4. Swift 作用域自检：`Self.member` 必须在当前类型（含 extension）成员中、`Type.member`
-   必须在对应项目类型中定义、跨类型调用项目内 `static func` 必须带类型限定。
-   本地 Linux 工具链只做 `-parse` 不做类型检查，这一项专门补这个盲区
-   （专治历史事故：`Locker` 里写 `Self.canonical`、裸 `canonical(` 调用 `WhitelistStore.canonical`）；
+4. Swift 作用域 + 语义/部署目标自检：
+   - 作用域：`Self.member` 必须在当前类型（含 extension）成员中、`Type.member`
+     必须在对应项目类型中定义、跨类型调用项目内 `static func` 必须带类型限定
+     （历史：`Locker` 里写 `Self.canonical`、裸 `canonical(`）；
+   - 语义：计算属性（带 `get`/`set` 的 `var`）不能再带 `= 初值`
+     （历史：`mintAccess` 报 "variable with getter/setter cannot have an initial value"）；
+   - 部署目标：部署目标为 16.0 时禁止 iOS 17+ 的两参数 `.onChange(of: X) { _, v in }`
+     （必须用单参数形式）以及 `.presentationCompactAdaptation`（16.4+）、
+     `scrollTargetBehavior` 等 17+ API（历史：0.2.1 就因为 7 处 onChange 编译失败）；
 5. 工作区无 PAT / 私钥 / 临时 `.pat` 文件。
+
+**本地 Linux 工具链只做 `-parse` 不做类型检查**，所以「语法能过但 CI 会炸」的三类问题
+（跨类型误调用、计算属性初值、部署目标 API）都必须在这道关卡内解决；每次推送编译前
+跑一次本脚本，并把新增的编译事故类型补进守卫里。

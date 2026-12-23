@@ -16,6 +16,12 @@
      本地 swiftc -parse 只做语法，不做类型检查，这一项专门补上本次
      编译失败的这一类笔误（历史：fsgetpath 指针类型、Locker 裸调用 canonical、
      Locker 里错误写 Self.canonical）。
+     4b. Swift 语义/部署目标守卫（本轮新增）：
+     - 计算属性带 getter/setter 不能再写 `= 初值`（历史：mintAccess 报
+       "variable with getter/setter cannot have an initial value"）；
+     - iOS 17+ 两参数 `.onChange(of:) { _, x in }` 在部署目标 16.0 上会报错，
+       必须用单参数形式（历史：7 处 onChange 导致 0.2.1 编译失败）；
+     - iOS 16.4+ 的 `.presentationCompactAdaptation` 等新 API 同样受部署目标限制。
   5. 敏感信息：工作区不允许出现 PAT / 私钥 / 临时 .pat 文件。
 """
 
@@ -237,6 +243,78 @@ def check_symbols(src_dir: Path):
     return errors
 
 
+def check_swift_semantics(src_dir: Path):
+    """本轮新增的语义/部署目标守卫（本地 swiftc -parse 查不出、CI 才会炸的盲区）。"""
+    errors = []
+    # 部署目标从 scripts/gen_project.py 读取（单一来源），读不到就按 16.0
+    deploy = "16.0"
+    try:
+        gp = (ROOT / "scripts/gen_project.py").read_text(encoding="utf-8", errors="ignore")
+        m = re.search(r"IPHONEOS_DEPLOYMENT_TARGET = ([0-9.]+)", gp)
+        if m:
+            deploy = m.group(1)
+    except Exception:
+        pass
+
+    for p in sorted(src_dir.rglob("*.swift")):
+        rel = p.relative_to(src_dir)
+        raw = p.read_text(encoding="utf-8")
+        masked = mask_swift(raw)
+        lines = raw.splitlines()
+
+        # (a) 计算属性（var ... : T { get ... }）不能再带 `= 初值`
+        # 看原始行：`var name: Type ... = ` 且同行/后续紧跟 `{` 且块内出现 get/set
+        for i, line in enumerate(lines, 1):
+            m = re.search(r"\bvar\s+([A-Za-z_]\w*)\s*:[^=\n]*=\s*(?:[^\n{]*?)\s*\{\s*$", line)
+            if not m:
+                continue
+            # 找该行 `{` 对应的闭合，检查块内首行有 get/set
+            tail = "\n".join(lines[i - 1:i + 3])
+            if re.search(r"\{\s*\n\s*(?:get|set)\b|\{\s*(?:get|set)\b", tail):
+                errors.append(f"{rel}:{i}: 计算属性 {m.group(1)} 带有初始值（计算属性不能有 = 初值；"
+                              f"删掉 `= ...`，值放到 _私有存储变量里）")
+
+        # (b) iOS 17+ 两参数 onChange：`.onChange(of: X) { _, y in`
+        if _deploy_lt(deploy, "17.0"):
+            for i, line in enumerate(lines, 1):
+                if re.search(r"\.onChange\(of:\s*[^)]*\)\s*\{\s*_\s*,", line):
+                    errors.append(f"{rel}:{i}: 两参数 onChange 需要 iOS 17+（部署目标 {deploy}），"
+                                  f"改成 `.onChange(of: X) {{ newValue in` 单参数形式")
+
+        # (c) iOS 16.4+ / 17+ API 黑名单（按部署目标）
+        banned = []
+        if _deploy_lt(deploy, "16.4"):
+            banned.append(("presentationCompactAdaptation", "16.4"))
+        if _deploy_lt(deploy, "17.0"):
+            banned += [
+                ("scrollBounceBehavior", "16.4"),
+                ("scrollDismissesKeyboard", "16.0"),
+                ("defaultScrollAnchor", "17.0"),
+                ("scrollTargetBehavior", "17.0"),
+                ("sensoryFeedback", "17.0"),
+                ("symbolEffect", "17.0"),
+                ("contentUnavailableView", "17.0"),
+            ]
+        for name, need in banned:
+            if re.search(r"\." + name + r"\s*\(", masked):
+                # 只有该 API 版本要求确实高于部署目标才报
+                if _deploy_lt(deploy, need):
+                    for i, line in enumerate(lines, 1):
+                        if ("." + name + "(") in line or ("." + name + " (") in line:
+                            errors.append(f"{rel}:{i}: `.{name}` 需要 iOS {need}+，部署目标为 {deploy}")
+    return errors
+
+
+def _deploy_lt(deploy: str, need: str) -> bool:
+    def parse(v):
+        return tuple(int(x) for x in v.split(".") if x.isdigit())
+    a, b = parse(deploy), parse(need)
+    n = max(len(a), len(b))
+    a += (0,) * (n - len(a))
+    b += (0,) * (n - len(b))
+    return a < b
+
+
 # ---------------------------------------------------------------------------
 # 其余步骤
 # ---------------------------------------------------------------------------
@@ -324,15 +402,16 @@ def main(argv):
         else:
             print(f"swiftc -parse: OK ({len(swift_files)} files)")
 
-    print("== 4/5 作用域自检（Self./Type./跨类型 static） ==")
+    print("== 4/5 作用域 + Swift 语义/部署目标自检 ==")
     errs = check_symbols(src_dir)
+    errs += check_swift_semantics(src_dir)
     if errs:
         print(f"发现 {len(errs)} 处问题：")
         for e in errs[:30]:
             print("  -", e)
-        failures.append(f"作用域自检 {len(errs)} 处")
+        failures.append(f"作用域/语义自检 {len(errs)} 处")
     else:
-        print("作用域自检: OK")
+        print("作用域/语义自检: OK")
 
     print("== 5/5 敏感信息 ==")
     if src_dir == ROOT / "Sources":
