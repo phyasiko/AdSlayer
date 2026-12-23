@@ -693,7 +693,7 @@ public enum Locate {
     /// Used as a fallback when the container metadata plist / xattr is not readable
     /// directly under the app's own sandbox (e.g. other apps' containers).
     /// Protected by a lock: scan workers read it concurrently, the app layer writes it.
-    nonisolated(unsafe) public static var mintAccess: ((String) -> (() -> Void)?)? = nil {
+    nonisolated(unsafe) public static var mintAccess: ((String) -> (() -> Void)?)? {
         get { mintLock.lock(); defer { mintLock.unlock() }; return _mintAccess }
         set { mintLock.lock(); _mintAccess = newValue; mintLock.unlock() }
     }
