@@ -7,6 +7,9 @@
 
 /* Begin PBXBuildFile section */
 		CDD5825C774DB53A88487C0A /* AdSlayerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0216BADD5A6EB0667FCE216 /* AdSlayerApp.swift */; };
+		420D8A095CFB73B2AE5396DD /* LogArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AE7C2512D8FF008CAE0F15B /* LogArchive.swift */; };
+		EF331F145AFC8AA2C694BC93 /* RespringView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 466BA3A153AFC0A2F7DD19EF /* RespringView.swift */; };
+		73ACF345EF83AD2388DAA322 /* ScanArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A69C127720D9C7EA0C89757F /* ScanArchive.swift */; };
 		A141B55FF4361F09E5805E2C /* Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBBAC905293A583B1913FAB9 /* Views.swift */; };
 		EF3367B5779DD490F40A8021 /* Exporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */; };
 		915A1880F2749A0E28EA1106 /* Locker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525683BC42299F9B6878DBAC /* Locker.swift */; };
@@ -31,6 +34,9 @@
 
 /* Begin PBXFileReference section */
 		F0216BADD5A6EB0667FCE216 /* AdSlayerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AdSlayerApp.swift"; path = "AdSlayerApp.swift"; sourceTree = "<group>"; };
+		8AE7C2512D8FF008CAE0F15B /* LogArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LogArchive.swift"; path = "LogArchive.swift"; sourceTree = "<group>"; };
+		466BA3A153AFC0A2F7DD19EF /* RespringView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RespringView.swift"; path = "RespringView.swift"; sourceTree = "<group>"; };
+		A69C127720D9C7EA0C89757F /* ScanArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ScanArchive.swift"; path = "ScanArchive.swift"; sourceTree = "<group>"; };
 		DBBAC905293A583B1913FAB9 /* Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Views.swift"; path = "Views.swift"; sourceTree = "<group>"; };
 		A58A1438DAAEEB6EA2AFF51E /* Exporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Exporter.swift"; path = "Exporter.swift"; sourceTree = "<group>"; };
 		525683BC42299F9B6878DBAC /* Locker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Locker.swift"; path = "Locker.swift"; sourceTree = "<group>"; };
@@ -83,6 +89,9 @@
 			children = (
 				6F9973165E2B0FD4A3AAC566 /* Assets.xcassets */,
 				F0216BADD5A6EB0667FCE216 /* AdSlayerApp.swift */,
+				8AE7C2512D8FF008CAE0F15B /* LogArchive.swift */,
+				466BA3A153AFC0A2F7DD19EF /* RespringView.swift */,
+				A69C127720D9C7EA0C89757F /* ScanArchive.swift */,
 				DBBAC905293A583B1913FAB9 /* Views.swift */,
 			);
 			path = Sources/AdSlayer;
@@ -198,6 +207,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				CDD5825C774DB53A88487C0A /* AdSlayerApp.swift in Sources */,
+				420D8A095CFB73B2AE5396DD /* LogArchive.swift in Sources */,
+				EF331F145AFC8AA2C694BC93 /* RespringView.swift in Sources */,
+				73ACF345EF83AD2388DAA322 /* ScanArchive.swift in Sources */,
 				A141B55FF4361F09E5805E2C /* Views.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -261,8 +273,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CURRENT_PROJECT_VERSION = 2;
-				MARKETING_VERSION = 0.1.1;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.2.0;
 				CODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
@@ -281,8 +293,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CURRENT_PROJECT_VERSION = 2;
-				MARKETING_VERSION = 0.1.1;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.2.0;
 				CODE_SIGN_ENTITLEMENTS = Config/AdSlayer.entitlements;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
@@ -300,11 +312,11 @@
 		C91445A6D0D648470F3A47C7 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = YES;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.adslayer.core;
 				PRODUCT_NAME = AdSlayerCore;
 				SKIP_INSTALL = YES;
@@ -315,11 +327,11 @@
 		7A614B81530DFE267A881898 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = YES;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.adslayer.core;
 				PRODUCT_NAME = AdSlayerCore;
 				SKIP_INSTALL = YES;

@@ -2,108 +2,542 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import AdSlayerCore
+#if canImport(Darwin)
+import Darwin
+#endif
 
 func formatBytes(_ n: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
 }
 
+private func appVersionText() -> String {
+    let info = Bundle.main.infoDictionary
+    return info?["CFBundleShortVersionString"] as? String ?? "?"
+}
+
+private func deviceModelIdentifier() -> String {
+    var buf = [CChar](repeating: 0, count: 64)
+    var size = buf.count
+    let rc = sysctlbyname("hw.machine", &buf, &size, nil, 0)
+    return rc == 0 ? String(cString: buf) : UIDevice.current.model
+}
+
+/// Erosion 风格配色：自适应深浅色（黑 / 浅灰底、双层圆角卡片、橙色强调）。
+private extension Color {
+    static let erosBackground = Color(uiColor: UIColor { t in
+        t.userInterfaceStyle == .dark
+            ? UIColor(red: 0, green: 0, blue: 0, alpha: 1)
+            : UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1)
+    })
+    static let erosOuterCard = Color(uiColor: UIColor { t in
+        t.userInterfaceStyle == .dark
+            ? UIColor(red: 0.110, green: 0.110, blue: 0.118, alpha: 1)
+            : UIColor(red: 1, green: 1, blue: 1, alpha: 1)
+    })
+    static let erosInnerCard = Color(uiColor: UIColor { t in
+        t.userInterfaceStyle == .dark
+            ? UIColor(red: 0.173, green: 0.173, blue: 0.180, alpha: 1)
+            : UIColor(red: 0.949, green: 0.949, blue: 0.969, alpha: 1)
+    })
+    static let erosAccent = Color(uiColor: UIColor { t in
+        t.userInterfaceStyle == .dark
+            ? UIColor(red: 1, green: 0.624, blue: 0.039, alpha: 1)
+            : UIColor(red: 1, green: 0.584, blue: 0.0, alpha: 1)
+    })
+}
+
+/// iOS 原生字体层级：界面文案用系统无衬线，等宽只给日志、时间戳与数字，
+/// 行高与字重分级固定，避免网页式的粗细混排。
+private extension Font {
+    static let erosHero = Font.system(size: 48, weight: .bold)
+    static let erosSection = Font.system(size: 23, weight: .medium)
+    static let erosAction = Font.system(size: 21, weight: .medium)
+    static let erosTerminal = Font.system(size: 13, design: .monospaced)
+    static let erosStatus = Font.caption2
+    static let erosRowTitle = Font.subheadline.weight(.medium)
+    static let erosRowMeta = Font.caption2.monospacedDigit()
+    static let erosGroupTitle = Font.subheadline.weight(.semibold)
+    static let erosDetail = Font.footnote
+    static let erosFootnote = Font.footnote
+}
+
+// MARK: - Two-page root navigation
+
+/// 两页底部胶囊导航：首页扫描 / 扫描结果。设置、日志等全部收进首页右上角齿轮。
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        TabView(selection: $model.selectedTab) {
-            ScanView()
-                .tabItem { Label("扫描", systemImage: "magnifyingglass") }
-                .tag(0)
-            ListView()
-                .tabItem { Label("清单", systemImage: "list.bullet") }
-                .tag(1)
-            LockView()
-                .tabItem { Label("锁定", systemImage: "lock.shield") }
-                .tag(2)
+        VStack(spacing: 0) {
+            Group {
+                if model.selectedTab == 0 {
+                    ScanView()
+                } else {
+                    ListView()
+                }
+            }
+            bottomBar
+        }
+        .background(Color.erosBackground.ignoresSafeArea())
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 4) {
+            tabButton(title: "扫描", symbol: "house.fill", tag: 0)
+            tabButton(title: "结果", symbol: "list.bullet", tag: 1)
+        }
+        .padding(6)
+        .background(Color.erosOuterCard, in: Capsule())
+        .padding(.horizontal, 48)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
+    }
+
+    private func tabButton(title: String, symbol: String, tag: Int) -> some View {
+        let active = model.selectedTab == tag
+        return Button {
+            model.selectedTab = tag
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 20, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(active ? Color.erosAccent : Color.primary)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(active ? Color.erosInnerCard : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Shared section chrome
+
+/// Erosion 式分区标题：图标 + 大字灰色标题，不强制大写。
+private struct SectionTitle: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .frame(width: 26, alignment: .center)
+            Text(title)
+        }
+        .font(.erosSection)
+        .foregroundStyle(.secondary)
+        .textCase(nil)
+    }
+}
+
+// MARK: - Log window (Erosion terminal platter)
+
+/// Erosion 风格日志窗口：外层大圆角卡片 + 内层圆角终端区，等宽纯文本逐行上推，
+/// 最新一条在最下方，固定高度且可上下滑动。
+/// 每行严格只显示一条日志且不换行：超长内容向右延伸并被窗口右边界裁切。
+struct LogWindow: View {
+    let entries: [LogEntry]
+    private let windowHeight: CGFloat = 300
+    private let lineHeight: CGFloat = 19
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    if entries.isEmpty {
+                        Text("[*] 等待操作… 开始扫描后运行日志会在这里逐行出现")
+                            .font(.erosTerminal)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(height: lineHeight, alignment: .leading)
+                    } else {
+                        ForEach(entries) { entry in
+                            Text(entry.text)
+                                .font(.erosTerminal)
+                                .foregroundStyle(entry.text.hasPrefix("ERROR") || entry.text.hasPrefix("错误")
+                                                 ? Color.red : Color.primary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(height: lineHeight, alignment: .leading)
+                                .textSelection(.enabled)
+                                .id(entry.id)
+                        }
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: windowHeight)
+            .clipShape(RoundedRectangle(cornerRadius: 22))
+            .background(Color.erosInnerCard, in: RoundedRectangle(cornerRadius: 22))
+            .onAppear { scrollToBottom(proxy) }
+            // 观察最后一条的 id 而不是 count：日志达到 300 条上限后 count 不再变化，
+            // 但新日志仍应把窗口滚到底部。
+            .onChange(of: entries.last?.id) { _ in scrollToBottom(proxy) }
+        }
+        .padding(12)
+        .background(Color.erosOuterCard, in: RoundedRectangle(cornerRadius: 30))
+        .padding(.horizontal, 16)
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        guard let last = entries.last else { return }
+        withAnimation(.easeOut(duration: 0.15)) {
+            proxy.scrollTo(last.id, anchor: .bottom)
         }
     }
 }
 
-// MARK: - Scan
+// MARK: - Session-packed logs (Settings)
+
+/// One complete operation = one self-contained .log file. Settings lists one
+/// row per file; tapping reveals its categorized sections inside that file.
+struct SessionLogSection: View {
+    @EnvironmentObject var model: AppModel
+    @Binding var confirmClearAll: Bool
+
+    var body: some View {
+        Section {
+            if model.sessions.isEmpty {
+                Text("暂无日志文件。扫描、导入、锁定或回滚从开始到结束后会各生成一个日志文件。")
+                    .font(.erosFootnote).foregroundStyle(.secondary)
+            } else {
+                ForEach(model.sessions) { session in
+                    NavigationLink {
+                        SessionDetailView(session: session)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(session.title)
+                                .font(.erosRowTitle)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(session.timeRangeText)
+                                    .font(.erosRowMeta)
+                                Text("· \(session.entries.count) 条明细 · \(session.categoryCount) 类")
+                                    .font(.caption2)
+                            }
+                            .foregroundStyle(.secondary)
+                            Text(session.fileName)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button("删除", role: .destructive) { model.deleteLogSession(session) }
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("日志历史记录")
+                Spacer()
+                if !model.sessions.isEmpty {
+                    Button("全部删除") { confirmClearAll = true }
+                        .font(.caption.weight(.medium))
+                }
+            }
+            .textCase(nil)
+        } footer: {
+            Text("一次操作从开始到结束的全部日志只写进同一个文件；文件内按 5 类分节。左滑单条删除，或全部删除。")
+        }
+    }
+}
+
+/// Persistent scan-report history: one .json snapshot per finished scan/import.
+/// Survives respring and relaunch; tap to restore, swipe to delete.
+struct ReportHistorySection: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @Binding var confirmClearAll: Bool
+
+    var body: some View {
+        Section {
+            Stepper(value: $model.maxReportHistory, in: 1...50) {
+                Text("最多保存 \(model.maxReportHistory) 份历史清单")
+                    .font(.erosRowTitle)
+            }
+            if model.reportHistory.isEmpty {
+                Text("暂无历史扫描清单。扫描完成、取消后保留部分结果或导入清单时会各存一份，注销设备后仍可恢复。")
+                    .font(.erosFootnote).foregroundStyle(.secondary)
+            } else {
+                ForEach(model.reportHistory) { item in
+                    HStack(spacing: 6) {
+                        Button {
+                            model.restoreReportHistory(item)
+                            dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("\(item.candidateCount) 项 · \(item.modeText)")
+                                    .font(.erosRowTitle)
+                                    .lineLimit(1)
+                                HStack(spacing: 6) {
+                                    Text(item.timeText)
+                                        .font(.erosRowMeta)
+                                    Text("· 已标记 \(item.flaggedCount) 项")
+                                        .font(.caption2)
+                                }
+                                .foregroundStyle(.secondary)
+                                Text(item.fileName)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                        .buttonStyle(.plain)
+                        Spacer(minLength: 0)
+                        Button {
+                            ScanArchive.share(item)
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button("删除", role: .destructive) { model.deleteReportHistory(item) }
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("历史扫描清单")
+                Spacer()
+                if !model.reportHistory.isEmpty {
+                    Button("全部删除") { confirmClearAll = true }
+                        .font(.caption.weight(.medium))
+                }
+            }
+            .textCase(nil)
+        } footer: {
+            Text("清单保存在应用文档目录（非内存），注销设备或重启后仍在；点一条恢复为当前结果，左滑单条删除。超过上限自动清理最旧的一份。")
+        }
+    }
+}
+
+private struct SessionDetailView: View {
+    let session: LogSession
+
+    private var groups: [LogCategoryGroup] {
+        LogArchive.groupedEntries(session.entries)
+    }
+
+    var body: some View {
+        List {
+            if groups.isEmpty {
+                Section {
+                    Text("这次操作没有产生明细日志。")
+                        .font(.erosFootnote).foregroundStyle(.secondary)
+                } header: {
+                    Text(session.title)
+                }
+            } else {
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.entries) { entry in
+                            LogEntryRow(entry: entry, compact: false)
+                        }
+                    } header: {
+                        Text("【\(group.category.rawValue)】\(group.category.title)（\(group.entries.count) 条）")
+                            .textCase(nil)
+                    }
+                }
+            }
+            Section {
+                LabeledContent("文件", value: session.fileName)
+                LabeledContent("明细", value: "\(session.entries.count) 条 / \(groups.count) 类")
+            } header: {
+                Text("日志文件")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("日志明细")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let url = session.fileURL {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        LogArchive.share(url)
+                    } label: {
+                        Label("分享日志", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One timestamped log row inside session detail (separated, not a wall of text).
+struct LogEntryRow: View {
+    let entry: LogEntry
+    var compact: Bool = true
+
+    private var isError: Bool {
+        entry.text.hasPrefix("ERROR") || entry.text.hasPrefix("错误")
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(entry.timeText)
+                .font(compact
+                      ? Font.system(size: 10, design: .monospaced)
+                      : Font.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(width: compact ? 52 : 58, alignment: .leading)
+            Text(entry.text)
+                .font(compact
+                      ? Font.system(size: 10, design: .monospaced)
+                      : Font.erosDetail)
+                .foregroundStyle(isError ? .red : .primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, compact ? 2 : 5)
+        .padding(.horizontal, compact ? 0 : 8)
+        .background(
+            compact ? Color.clear : Color.secondary.opacity(0.06),
+            in: RoundedRectangle(cornerRadius: 6)
+        )
+    }
+}
+
+// MARK: - Home / Scan (Erosion-style)
 
 struct ScanView: View {
     @EnvironmentObject var model: AppModel
-    @State private var deep = false
+    @AppStorage("adslayer.deepScan") private var deepScan = false
+    @State private var showSettings = false
+    @State private var confirmRespring = false
 
     private var fraction: Double {
         min(1, Double(model.progress.done) / Double(max(model.progress.total, 1)))
     }
 
-    private static var appVersion: String {
-        let info = Bundle.main.infoDictionary
-        let v = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let b = info?["CFBundleVersion"] as? String ?? "?"
-        return "\(v) (\(b))"
+    private var statusLine: String {
+        "v\(appVersionText()) · iOS \(UIDevice.current.systemVersion) (\(deviceModelIdentifier())) · \(model.status)"
+    }
+
+    @ViewBuilder
+    private var quickActions: some View {
+        VStack(spacing: 0) {
+            if model.scanning {
+                actionRow("取消扫描") { model.cancelScan() }
+                Divider().padding(.leading, 20)
+                VStack(alignment: .leading, spacing: 8) {
+                    ProgressView(value: fraction).tint(Color.erosAccent)
+                    if !model.progress.current.isEmpty {
+                        Text(model.progress.current)
+                            .font(.erosFootnote).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Text("\(model.progress.done)/\(model.progress.total)")
+                        .font(.erosRowMeta).foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            } else {
+                actionRow(model.report == nil ? "开始扫描" : "重新扫描") {
+                    model.startScan(deep: deepScan)
+                }
+                Divider().padding(.leading, 20)
+                actionRow("注销设备 (Respring)") {
+                    confirmRespring = true
+                }
+                if let r = model.report, !r.candidates.isEmpty {
+                    Divider().padding(.leading, 20)
+                    actionRow("扫描结果（\(r.candidates.count) 项）") {
+                        model.selectedTab = 1
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(Color.erosOuterCard, in: RoundedRectangle(cornerRadius: 30))
+        .padding(.horizontal, 16)
+    }
+
+    private func actionRow(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.erosAction)
+                .foregroundStyle(Color.erosAccent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 15)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    LabeledContent("版本", value: Self.appVersion)
-                    LabeledContent("App Group", value: model.appGroup)
-                    LabeledContent("状态", value: model.status)
-                } header: {
-                    Text("沙盒逃逸")
-                } footer: {
-                    Text("worse_query：App Group + MCM class-7 查询 → 沙盒扩展。仅能拦截本地缓存类广告。")
-                }
+            ZStack(alignment: .topTrailing) {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("AdSlayer")
+                            .font(.erosHero)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 56)
+                            .padding(.horizontal, 24)
 
-                if model.appGroup.contains("REPLACE_ME") {
-                    Section {
-                        Label("当前 App Group 是占位值，签名前必须替换为真实 App Group（否则 mint 返回 -1，逃逸失效）。", systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
+                        SectionTitle(title: "运行日志", symbol: "terminal")
+                            .padding(.top, 30)
+                            .padding(.bottom, 14)
+
+                        LogWindow(entries: model.logs)
+
+                        Text(statusLine)
+                            .font(.erosStatus)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 10)
+                            .lineLimit(1)
+
+                        SectionTitle(title: "快捷操作", symbol: "gearshape")
+                            .padding(.top, 28)
+                            .padding(.bottom, 14)
+
+                        quickActions
+
+                        Text("注销设备会关闭全部后台 App 的缓存文件句柄；扫描结果已自动保存到历史清单，注销后仍可恢复。历史清单、日志历史记录与扫描选项在右上角设置中。")
+                            .font(.erosFootnote)
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 12)
+                            .lineLimit(4)
+
+                        Spacer(minLength: 24)
                     }
                 }
 
-                Section {
-                    Toggle("深度扫描", isOn: $deep)
-                        .disabled(model.scanning)
-                    if model.scanning {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ProgressView(value: fraction)
-                            Text("\(model.progress.done)/\(model.progress.total)  \(model.progress.current)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Button("取消扫描", role: .cancel) { model.cancelScan() }
-                    } else {
-                        Button(model.report == nil ? "开始扫描" : "重新扫描") {
-                            model.startScan(deep: deep)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        if let r = model.report, !r.candidates.isEmpty {
-                            Button("查看清单（\(r.candidates.count) 项）") {
-                                model.selectedTab = 1
-                            }
-                        }
-                    }
-                } header: {
-                    Text("扫描")
-                } footer: {
-                    Text("深度扫描：深度 6 层 / 每容器 12000 项；默认：4 层 / 4000 项。扫描期间请保持 App 在前台，切到后台系统会暂停。")
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 23, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 52, height: 52)
+                        .background(Color.erosOuterCard, in: Circle())
                 }
-
-                Section("日志") {
-                    if model.logs.isEmpty {
-                        Text("暂无日志").foregroundStyle(.secondary).font(.caption)
-                    } else {
-                        ForEach(Array(model.logs.suffix(30).enumerated()), id: \.offset) { _, l in
-                            Text(l).font(.caption)
-                                .foregroundStyle(l.hasPrefix("ERROR") || l.hasPrefix("pathleak") ? .primary : .secondary)
-                        }
-                    }
-                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 20)
+                .padding(.top, 52)
             }
-            .navigationTitle("AdSlayer")
+            .background(Color.erosBackground.ignoresSafeArea())
+            .sheet(isPresented: $showSettings) {
+                SettingsView()
+            }
+            .confirmationDialog("注销设备？", isPresented: $confirmRespring, titleVisibility: .visible) {
+                Button("注销设备", role: .destructive) { model.respringRequested = true }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("会通过 WebKit 渲染压力触发 SpringBoard 重启，所有 App（包括 AdSlayer）都会被关闭。建议在锁定前执行。")
+            }
             .alert("错误", isPresented: Binding(
                 get: { model.errorText != nil },
                 set: { if !$0 { model.errorText = nil } }
@@ -116,23 +550,100 @@ struct ScanView: View {
     }
 }
 
-// MARK: - List / export
+// MARK: - Settings (session logs + options + about)
 
-/// One candidate row (split out so the List body type-checks fast).
+struct SettingsView: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("adslayer.deepScan") private var deepScan = false
+    @State private var showClearConfirm = false
+    @State private var confirmClearHistory = false
+    @State private var confirmClearReports = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ReportHistorySection(confirmClearAll: $confirmClearReports)
+                SessionLogSection(confirmClearAll: $confirmClearHistory)
+
+                Section {
+                    Toggle("深度扫描", isOn: $deepScan)
+                        .disabled(model.scanning)
+                } header: {
+                    Text("扫描选项")
+                } footer: {
+                    Text("深度扫描：深度 6 层 / 每容器 12000 项；默认：4 层 / 4000 项。")
+                }
+
+                Section {
+                    Button("拷贝当前日志") {
+                        UIPasteboard.general.string = model.logs.map(\.text).joined(separator: "\n")
+                        model.appendLog("已拷贝当前运行日志")
+                    }
+                    Button("清空当前日志", role: .destructive) {
+                        showClearConfirm = true
+                    }
+                } header: {
+                    Text("当前运行日志")
+                }
+
+                Section {
+                    LabeledContent("版本", value: appVersionText())
+                    LabeledContent("系统", value: "iOS \(UIDevice.current.systemVersion) (\(deviceModelIdentifier()))")
+                    LabeledContent("App Group", value: model.appGroup)
+                    LabeledContent("状态", value: model.status)
+                } header: {
+                    Text("关于")
+                } footer: {
+                    Text("注销设备属于用户空间 WebKit 渲染压力机制，不是稳定的 Apple API，可能随 iOS 更新失效，并会关闭所有 App。")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { dismiss() } label: {
+                        Label("关闭", systemImage: "xmark").labelStyle(.iconOnly)
+                    }
+                }
+            }
+            .confirmationDialog("清空当前运行日志？", isPresented: $showClearConfirm, titleVisibility: .visible) {
+                Button("清空", role: .destructive) { model.clearLogs() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("只清空首页日志窗口的当前显示；已保存的日志历史文件会保留。")
+            }
+            .confirmationDialog("删除全部历史日志？", isPresented: $confirmClearHistory, titleVisibility: .visible) {
+                Button("全部删除", role: .destructive) { model.deleteAllLogSessions() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("会永久删除 Documents/Logs 里的全部日志文件，无法恢复。当前运行日志不受影响。")
+            }
+            .confirmationDialog("删除全部历史扫描清单？", isPresented: $confirmClearReports, titleVisibility: .visible) {
+                Button("全部删除", role: .destructive) { model.deleteAllReportHistory() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("会永久删除 Documents/Reports 里的全部历史清单，无法恢复；当前已显示的结果不会清空。")
+            }
+        }
+    }
+}
+
+// MARK: - Results (list / export / lock)
+
+/// One candidate folder row inside an app group (split out so the List body
+/// type-checks fast). Shows the path relative to the app's data container.
 struct CandidateRow: View {
     let candidate: Candidate
 
-    private var displayName: String {
-        (candidate.path as NSString).lastPathComponent
-    }
-
-    private var appContext: String {
-        switch (candidate.appName, candidate.bundleId) {
-        case let (n?, b?): return "\(n) · \(b)"
-        case let (n?, nil): return n
-        case let (nil, b?): return b
-        default: return "未知应用"
+    private var relativeFolder: String {
+        let comps = (candidate.path as NSString).pathComponents
+        // /var/mobile/Containers/Data/Application/<UUID>/Library/Caches/...
+        if let idx = comps.lastIndex(of: "Application"), idx + 2 < comps.count {
+            return comps[(idx + 2)...].joined(separator: "/")
         }
+        return (candidate.path as NSString).lastPathComponent
     }
 
     private var sizeText: String {
@@ -143,7 +654,7 @@ struct CandidateRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: "folder.fill").foregroundStyle(.tint)
-                Text(displayName).font(.body.weight(.medium)).lineLimit(1)
+                Text(relativeFolder).font(.erosRowTitle).lineLimit(1)
                 Spacer()
                 Text("\(candidate.score)")
                     .font(.caption.monospacedDigit().weight(.semibold))
@@ -155,22 +666,43 @@ struct CandidateRow: View {
                     Image(systemName: "lock.fill").font(.caption).foregroundStyle(.red)
                 }
             }
-            Text(appContext).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Text("\(candidate.fileCount) 个文件 · \(sizeText)")
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(.erosRowMeta).foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
     }
 }
 
+/// One app = one collapsible group; its candidate folders are listed inside.
+private struct AppBucket: Identifiable {
+    let id: String
+    let title: String
+    let bundleId: String?
+    var items: [Candidate]
+}
+
 struct ListView: View {
     @EnvironmentObject var model: AppModel
     @State private var showImporter = false
+    @State private var showSettings = false
     @State private var onlyFlagged = false
+    @State private var confirmLock = false
     @State private var query = ""
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var flagged: [Candidate] {
+        model.report?.candidates.filter { $0.locked } ?? []
+    }
+
+    private var flaggedBytes: Int64 {
+        flagged.reduce(Int64(0)) { $0 + $1.totalBytes }
+    }
+
+    private var recentRecords: [LockRecord] {
+        Array(model.lockRecords.suffix(50).reversed())
     }
 
     private func visibleCandidates(_ r: ScanReport) -> [Candidate] {
@@ -185,10 +717,43 @@ struct ListView: View {
         }
     }
 
+    /// Group by app identity: bundleId is the stable key (from the container
+    /// xattr), displayName is used as the heading only when the container's
+    /// embedded Info.plist was readable. Never present a bundleId as a
+    /// localized app name.
+    private func groupedCandidates(_ r: ScanReport) -> [AppBucket] {
+        var order: [String] = []
+        var buckets: [String: AppBucket] = [:]
+        for c in visibleCandidates(r) {
+            let key: String
+            if let b = c.bundleId, !b.isEmpty { key = b }
+            else if let n = c.appName, !n.isEmpty { key = n }
+            else { key = "未知应用" }
+
+            let title: String
+            if let n = c.appName, !n.isEmpty { title = n }
+            else { title = key }
+            let bid: String? = (c.bundleId?.isEmpty == false) ? c.bundleId : nil
+
+            if var bucket = buckets[key] {
+                bucket.items.append(c)
+                buckets[key] = bucket
+            } else {
+                order.append(key)
+                buckets[key] = AppBucket(id: key, title: title, bundleId: bid, items: [c])
+            }
+        }
+        return order.compactMap { buckets[$0] }.map { b in
+            var sorted = b
+            sorted.items.sort { $0.score > $1.score }
+            return sorted
+        }
+    }
+
     var body: some View {
         NavigationStack {
             listContent
-                .navigationTitle("清单")
+                .navigationTitle("扫描结果")
                 .searchable(text: $query,
                             placement: .navigationBarDrawer(displayMode: .always),
                             prompt: "搜索应用、Bundle ID 或路径")
@@ -231,7 +796,13 @@ struct ListView: View {
                             }
                         }
                         .disabled(model.importing || model.scanning)
+                        Button { showSettings = true } label: {
+                            Label("设置", systemImage: "gearshape").labelStyle(.iconOnly)
+                        }
                     }
+                }
+                .sheet(isPresented: $showSettings) {
+                    SettingsView()
                 }
                 .fileImporter(isPresented: $showImporter,
                               allowedContentTypes: [.json, .plainText]) { result in
@@ -241,6 +812,14 @@ struct ListView: View {
                     case .failure(let error):
                         model.errorText = "导入失败：\(error.localizedDescription)"
                     }
+                }
+                .confirmationDialog("锁死 \(flagged.count) 个目录？",
+                                    isPresented: $confirmLock,
+                                    titleVisibility: .visible) {
+                    Button("清空并锁死", role: .destructive) { model.applyLocks() }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("会清空目录内的广告缓存文件并设为只读（0555）。建议先注销设备清空后台再执行；可用「回滚」恢复权限，但已清空的内容无法恢复。")
                 }
                 .alert("导入失败", isPresented: Binding(
                     get: { model.errorText != nil },
@@ -258,8 +837,9 @@ struct ListView: View {
         List {
             if let r = model.report {
                 section(r)
+                lockSection
             } else {
-                emptyRow(title: "还没有扫描结果", subtitle: "先到「扫描」页开始扫描")
+                emptyRow(title: "还没有扫描结果", subtitle: "先到「扫描」页开始扫描，或在右上角设置中恢复历史清单")
             }
         }
     }
@@ -285,15 +865,15 @@ struct ListView: View {
 
     @ViewBuilder
     private func section(_ r: ScanReport) -> some View {
-        let flagged = r.candidates.filter { $0.locked }
         let visible = visibleCandidates(r)
         let flaggedBytes = flagged.reduce(Int64(0)) { $0 + $1.totalBytes }
         let totalBytes = r.candidates.reduce(Int64(0)) { $0 + $1.totalBytes }
+        let buckets = groupedCandidates(r)
 
         Section {
             Toggle("只看已标记", isOn: $onlyFlagged)
         } footer: {
-            Text("「导出给 AI」生成精简 JSON，发给 AI 后把返回的 JSON 用「导入」导回；也可左滑手动标记。")
+            Text("「导出给 AI」始终导出全部候选，不受标记影响；标记仅用于下方锁定选择。")
         }
 
         Section {
@@ -301,19 +881,90 @@ struct ListView: View {
                 Text(emptyText(r))
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
-                ForEach(visible) { c in
-                    CandidateRow(candidate: c)
-                        .swipeActions(edge: .trailing) {
-                            Button(c.locked ? "取消标记" : "标记") { model.toggleLock(c) }
-                                .tint(c.locked ? .gray : .red)
+                ForEach(buckets) { bucket in
+                    let bytes = bucket.items.reduce(Int64(0)) { $0 + $1.totalBytes }
+                    DisclosureGroup {
+                        ForEach(bucket.items) { c in
+                            CandidateRow(candidate: c)
+                                .swipeActions(edge: .trailing) {
+                                    Button(c.locked ? "取消标记" : "标记") { model.toggleLock(c) }
+                                        .tint(c.locked ? .gray : .red)
+                                }
                         }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "app.badge").foregroundStyle(.tint)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(bucket.title)
+                                    .font(.erosGroupTitle).lineLimit(1)
+                                if let bid = bucket.bundleId, bid != bucket.title {
+                                    Text(bid).font(.erosRowMeta)
+                                        .foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Text("\(bucket.items.count) 个文件夹 · \(formatBytes(bytes))")
+                                    .font(.erosRowMeta).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
                 }
             }
         } header: {
-            Text("候选 \(r.candidates.count) 项（\(formatBytes(totalBytes))）· 已标记 \(flagged.count) 项（\(formatBytes(flaggedBytes))）")
+            Text("按应用分组 · \(r.candidates.count) 项（\(formatBytes(totalBytes))）· 已标记 \(flagged.count) 项（\(formatBytes(flaggedBytes))）")
         } footer: {
             if visible.count != r.candidates.count {
-                Text("当前显示 \(visible.count) 项")
+                Text("当前显示 \(visible.count) 项 / \(buckets.count) 个应用")
+            } else {
+                Text("共 \(buckets.count) 个应用。应用名取容器 Info.plist（可读时），否则显示 Bundle ID。")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var lockSection: some View {
+        Section {
+            LabeledContent("已标记候选", value: "\(flagged.count)（\(formatBytes(flaggedBytes))）")
+            LabeledContent("已锁目录（可回滚）", value: "\(model.lockRecords.count)")
+            Button {
+                confirmLock = true
+            } label: {
+                HStack {
+                    Text("按清单锁死已标记目录")
+                    if model.locking {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(flagged.isEmpty || model.locking || model.scanning)
+            Button("回滚全部（恢复权限）") { model.rollbackLocks() }
+                .disabled(model.lockRecords.isEmpty || model.locking || model.scanning)
+        } header: {
+            Text("执行锁定")
+        } footer: {
+            Text("锁死 = 清空目录内容 + 写入只读占位文件 + chmod 0555。建议先注销设备清空后台再执行；对纯联网实时下发的广告无效。")
+        }
+
+        if !recentRecords.isEmpty {
+            Section {
+                ForEach(recentRecords) { record in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text((record.path as NSString).lastPathComponent)
+                                .font(.subheadline).lineLimit(1)
+                            Text(record.path)
+                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Button("恢复") { model.rollbackOne(record) }
+                            .buttonStyle(.borderless)
+                            .disabled(model.locking || model.scanning)
+                    }
+                }
+            } header: {
+                Text("已锁记录（最近 \(recentRecords.count) 条）")
+            } footer: {
+                Text("「恢复」只还原该目录的权限；已清空的内容无法恢复。")
             }
         }
     }
@@ -359,7 +1010,7 @@ struct ListView: View {
     private func copyPrompt() {
         guard let report = model.report else { return }
         UIPasteboard.general.string = Exporter.promptText(for: report)
-        model.logs.append("copied AI prompt (\(min(report.candidates.count, 600)) candidates)")
+        model.appendLog("已拷贝 AI 提示词（\(min(report.candidates.count, 600)) 条候选）")
     }
 
     /// iOS 15+ keyWindow is deprecated; use the active foreground window scene.
@@ -372,102 +1023,5 @@ struct ListView: View {
             ?? scene?.windows.first?.rootViewController
         while let p = top?.presentedViewController { top = p }
         return top
-    }
-}
-
-// MARK: - Lock / rollback
-
-struct LockView: View {
-    @EnvironmentObject var model: AppModel
-    @State private var confirmLock = false
-
-    private var flagged: [Candidate] {
-        model.report?.candidates.filter { $0.locked } ?? []
-    }
-
-    private var flaggedBytes: Int64 {
-        flagged.reduce(Int64(0)) { $0 + $1.totalBytes }
-    }
-
-    private var recentRecords: [LockRecord] {
-        Array(model.lockRecords.suffix(50).reversed())
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    LabeledContent("已标记候选", value: "\(flagged.count)（\(formatBytes(flaggedBytes))）")
-                    LabeledContent("已锁目录（可回滚）", value: "\(model.lockRecords.count)")
-                    Button {
-                        confirmLock = true
-                    } label: {
-                        HStack {
-                            Text("按清单锁死已标记目录")
-                            if model.locking {
-                                Spacer()
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(flagged.isEmpty || model.locking || model.scanning)
-                    Button("回滚全部（恢复权限）") { model.rollbackLocks() }
-                        .disabled(model.lockRecords.isEmpty || model.locking || model.scanning)
-                } header: {
-                    Text("执行")
-                } footer: {
-                    Text("锁死 = 清空目录内容 + 写入只读占位文件 + chmod 0555。对纯联网实时下发的广告无效（iOS 权限层拦不住）。")
-                }
-
-                if !recentRecords.isEmpty {
-                    Section {
-                        ForEach(recentRecords) { record in
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text((record.path as NSString).lastPathComponent)
-                                        .font(.subheadline).lineLimit(1)
-                                    Text(record.path)
-                                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                Spacer()
-                                Button("恢复") { model.rollbackOne(record) }
-                                    .buttonStyle(.borderless)
-                                    .disabled(model.locking || model.scanning)
-                            }
-                        }
-                    } header: {
-                        Text("已锁记录（最近 \(recentRecords.count) 条）")
-                    } footer: {
-                        Text("「恢复」只还原该目录的权限；已清空的内容无法恢复。")
-                    }
-                }
-
-                if let e = model.errorText {
-                    Section("错误") {
-                        Text(e).foregroundStyle(.red).font(.footnote)
-                    }
-                }
-
-                Section("日志") {
-                    if model.logs.isEmpty {
-                        Text("暂无日志").foregroundStyle(.secondary).font(.caption)
-                    } else {
-                        ForEach(Array(model.logs.suffix(20).enumerated()), id: \.offset) { _, l in
-                            Text(l).font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("锁定")
-            .confirmationDialog("锁死 \(flagged.count) 个目录？",
-                                isPresented: $confirmLock,
-                                titleVisibility: .visible) {
-                Button("清空并锁死", role: .destructive) { model.applyLocks() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("会清空目录内的广告缓存文件并设为只读（0555）。可用「回滚」恢复权限，但已清空的内容无法恢复。")
-            }
-        }
     }
 }

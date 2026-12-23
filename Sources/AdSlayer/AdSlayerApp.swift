@@ -10,7 +10,13 @@ import AdSlayerCore
 struct AdSlayerApp: App {
     @StateObject private var model = AppModel()
     var body: some Scene {
-        WindowGroup { ContentView().environmentObject(model) }
+        WindowGroup {
+            ContentView()
+                .environmentObject(model)
+                .fullScreenCover(isPresented: $model.respringRequested) {
+                    RespringSheet()
+                }
+        }
     }
 }
 
@@ -47,6 +53,48 @@ final class ScanCollectBox: @unchecked Sendable {
     }
 }
 
+/// One timestamped log line, so the log panel can show each entry as a
+/// separate dated row instead of a wall of undifferentiated text.
+struct LogEntry: Identifiable, Equatable {
+    let id = UUID()
+    let time: Date
+    let text: String
+    var timeText: String { logTimeFormatter.string(from: time) }
+}
+
+/// One complete operation (a scan, an import, a lock, a rollback) packed into
+/// a single dated session and persisted as one self-contained .log file with
+/// categorized sections inside. One row per file in Settings → Log History.
+struct LogSession: Identifiable, Equatable {
+    let id = UUID()
+    let startedAt: Date
+    let endedAt: Date
+    let title: String
+    let entries: [LogEntry]
+    var fileURL: URL? = nil
+
+    var timeRangeText: String {
+        "\(logTimeFormatter.string(from: startedAt))–\(logTimeFormatter.string(from: endedAt))"
+    }
+
+    var fileName: String {
+        fileURL?.lastPathComponent ?? "未落盘"
+    }
+
+    var categoryCount: Int {
+        LogArchive.groupedEntries(entries).count
+    }
+}
+
+/// Only read from MainActor SwiftUI bodies; opt out explicitly so Swift 6
+/// strict concurrency does not flag a global DateFormatter reference.
+nonisolated(unsafe) private let logTimeFormatter: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "HH:mm:ss"
+    f.locale = Locale(identifier: "en_US_POSIX")
+    return f
+}()
+
 /// UI state 只在主线程读写；`@MainActor` 把这一约定交给编译器强制，
 /// 后台扫描线程只读不可变数据并经 `DispatchQueue.main` 回写，跨线程共享的
 /// `cancelled` 用 NSLock 保护（GCD + Swift 5 项目惯例，避免 Swift 6 严格并发
@@ -56,7 +104,22 @@ final class AppModel: ObservableObject {
     @Published var report: ScanReport?
     @Published var scanning = false
     @Published var progress: (done: Int, total: Int, current: String) = (0, 0, "")
-    @Published var logs: [String] = []
+    @Published var logs: [LogEntry] = []
+    @Published private(set) var sessions: [LogSession] = []
+    @Published private(set) var reportHistory: [ScanArchiveItem] = []
+    /// 自定义历史扫描清单保留份数（1–50），持久化到 UserDefaults。
+    @Published var maxReportHistory: Int = {
+        let v = UserDefaults.standard.integer(forKey: "adslayer.maxReportHistory")
+        return (1...50).contains(v) ? v : 10
+    }() {
+        didSet {
+            guard oldValue != maxReportHistory else { return }
+            UserDefaults.standard.set(maxReportHistory, forKey: "adslayer.maxReportHistory")
+            ScanArchive.prune(limit: maxReportHistory)
+            refreshReportHistory()
+        }
+    }
+    @Published var respringRequested = false
     @Published var status: String = "idle"
     @Published var errorText: String?
     @Published var importing = false
@@ -86,6 +149,11 @@ final class AppModel: ObservableObject {
         Self.installDocumentPickerCopyFix()
         self.mcm = MCM()
         self.lockRecords = Self.loadLockRecords()
+        self.sessions = LogArchive.loadSessions()
+        self.reportHistory = ScanArchive.loadItems()
+        // 注销设备或重启 App 会清空内存；自动恢复最近一份扫描清单，
+        // 避免用户重新扫描一遍。
+        if self.report == nil { self.report = ScanArchive.latestReport() }
     }
 
     /// SwiftUI `.fileImporter` 底层用 UIDocumentPickerViewController(asCopy: false)
@@ -158,11 +226,12 @@ final class AppModel: ObservableObject {
         errorText = nil
         beginBackgroundWork()
         logs.removeAll()
+        beginSession()
         progress = (0, 0, "")
         let group = appGroup
         let deviceName = UIDevice.current.name
         let systemVersion = UIDevice.current.systemVersion
-        logs.append("App Group = \(group)")
+        appendLog("App Group = \(group)")
 
         guard let mcm = self.mcm else {
             fail("worse_query symbols unavailable (\(MCM.initFailureReason ?? "unknown"))")
@@ -198,27 +267,15 @@ final class AppModel: ObservableObject {
             if full.isEmpty {
                 self.postLog("正在枚举容器路径（pathleak）——这一步较慢，进度会持续刷新，请稍候…")
                 self.postStatus("正在定位容器（可能需要几十秒）…")
-                // 日志节流：发现新容器 或 每检查 1,000,000 个 inode 才打一条，
-                // 避免高频 dispatch 到主线程刷屏。回调在后台线程同步执行，
-                // 下面两个局部变量只被该线程顺序访问，无数据竞争。
-                var lastHeartbeatInode: UInt64 = 0
-                var lastFoundCount = 0
+                // 高频 inode / 容器读数只刷新进度行（原位更新），不写入日志：
+                // 日志区只保留阶段里程碑，避免 300+ 条 "找到第 N 个容器" 疯狂刷屏。
                 full = PathLeak.children(
                     of: base,
                     isCancelled: { [weak self] in self?.isCancelled() ?? true },
                     onProgress: { [weak self] scanned, limit, found in
                         guard let self = self else { return }
-                        // 用 inode 扫描进度驱动进度条：这一步耗时最长，让用户看到它在动。
                         self.postProgress(Int(min(scanned, limit)), Int(limit),
-                                          "正在定位容器，已找到 \(found) 个")
-                        if found > lastFoundCount {
-                            lastFoundCount = found
-                            lastHeartbeatInode = scanned
-                            self.postLog("pathleak: 找到第 \(found) 个容器")
-                        } else if scanned >= lastHeartbeatInode + 1_000_000 {
-                            lastHeartbeatInode = scanned
-                            self.postLog("pathleak: 已检查 \(scanned)/\(limit) 个 inode，暂未发现更多容器")
-                        }
+                                          "正在定位容器：已找到 \(found) 个 · 已检查 \(scanned)/\(limit)")
                     }
                 )
                 self.postLog("pathleak 完成：找到 \(full.count) 个容器")
@@ -381,7 +438,93 @@ final class AppModel: ObservableObject {
 
     /// MainActor-isolated: only runs via DispatchQueue.main.async.
     private func applyLog(_ line: String) {
-        logs.append(line)
+        appendLog(line)
+    }
+
+    private var sessionStartedAt: Date?
+    private var sessionEntries: [LogEntry] = []
+
+    /// 开启一次操作会话；期间所有 `appendLog` 条目同时归入该会话。
+    func beginSession() {
+        sessionStartedAt = Date()
+        sessionEntries = []
+    }
+
+    /// 把本次操作从开始到结束的全部日志写进一个独立 .log 文件（内部分类分节），
+    /// 再作为一条会话记录插入历史（按时间倒序，最多保留 30 个文件）。
+    func endSession(_ title: String) {
+        guard let started = sessionStartedAt else { return }
+        var session = LogSession(startedAt: started, endedAt: Date(),
+                                 title: title, entries: sessionEntries)
+        session.fileURL = LogArchive.write(session)
+        sessions.insert(session, at: 0)
+        if sessions.count > 30 {
+            let overflow = sessions.removeLast(sessions.count - 30)
+            for old in overflow {
+                if let url = old.fileURL { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+        sessionStartedAt = nil
+        sessionEntries = []
+    }
+
+    /// 主线程统一写入带时间戳的日志条目（自动限长，避免长时间运行无限增长）。
+    /// 只记录里程碑，高频实时读数走 `progress` 原位刷新，不进日志。
+    func appendLog(_ line: String) {
+        let entry = LogEntry(time: Date(), text: line)
+        logs.append(entry)
+        if logs.count > 300 { logs.removeFirst(logs.count - 300) }
+        if sessionStartedAt != nil { sessionEntries.append(entry) }
+    }
+
+    /// 设置页「清空当前日志」：只清首页显示，不影响已保存的日志文件。
+    func clearLogs() {
+        logs.removeAll()
+    }
+
+    // MARK: - Persistent history (flash storage, survives respring)
+
+    private func refreshReportHistory() {
+        reportHistory = ScanArchive.loadItems()
+    }
+
+    private func archiveCurrentReport() {
+        guard let r = report else { return }
+        ScanArchive.save(r, limit: maxReportHistory)
+        refreshReportHistory()
+    }
+
+    func deleteLogSession(_ session: LogSession) {
+        guard let url = session.fileURL else { return }
+        LogArchive.delete(url)
+        sessions.removeAll { $0.id == session.id }
+    }
+
+    func deleteAllLogSessions() {
+        LogArchive.deleteAll()
+        sessions.removeAll()
+    }
+
+    func deleteReportHistory(_ item: ScanArchiveItem) {
+        ScanArchive.delete(item)
+        refreshReportHistory()
+    }
+
+    func deleteAllReportHistory() {
+        ScanArchive.deleteAll()
+        refreshReportHistory()
+    }
+
+    func restoreReportHistory(_ item: ScanArchiveItem) {
+        guard let r = ScanArchive.loadReport(item) else {
+            errorText = "历史清单无法读取：\(item.fileName)"
+            return
+        }
+        report = r
+        status = "restored: \(r.candidates.count) candidates"
+        beginSession()
+        appendLog("restored report from \(item.fileName)")
+        endSession("恢复历史清单 · \(r.candidates.count) 项")
     }
 
     nonisolated private func finishCancelled(partial: ScanReport) {
@@ -411,7 +554,9 @@ final class AppModel: ObservableObject {
         endBackgroundWork()
         let kept = partial.candidates.count
         status = kept > 0 ? "cancelled: kept \(kept) candidates" : "cancelled"
-        logs.append("cancelled by user")
+        appendLog("cancelled by user")
+        endSession("扫描已取消 · 保留 \(kept) 项")
+        archiveCurrentReport()
     }
 
     private func applyFinished(_ report: ScanReport, escaped: Int, total: Int, errSummary: String) {
@@ -419,9 +564,11 @@ final class AppModel: ObservableObject {
         scanning = false
         endBackgroundWork()
         status = "done: \(report.candidates.count) candidates"
-        logs.append("escaped containers: \(escaped)/\(total)")
-        if !errSummary.isEmpty { logs.append("mint failures: \(errSummary)") }
-        logs.append("done: \(report.candidates.count) candidates")
+        appendLog("escaped containers: \(escaped)/\(total)")
+        if !errSummary.isEmpty { appendLog("mint failures: \(errSummary)") }
+        appendLog("done: \(report.candidates.count) candidates")
+        endSession("扫描完成 · \(report.candidates.count) 项")
+        archiveCurrentReport()
     }
 
     private func applyFailure(_ msg: String) {
@@ -429,7 +576,8 @@ final class AppModel: ObservableObject {
         scanning = false
         endBackgroundWork()
         status = "error"
-        logs.append("ERROR: \(msg)")
+        appendLog("ERROR: \(msg)")
+        endSession("扫描失败")
     }
 
     // MARK: - Import (AI-updated report)
@@ -473,7 +621,10 @@ final class AppModel: ObservableObject {
                     self.report = r
                     let flagged = r.candidates.filter { $0.locked }.count
                     self.status = "imported: \(flagged) flagged to lock"
-                    self.logs.append("imported report: \(flagged) flagged to lock")
+                    self.beginSession()
+                    self.appendLog("imported report: \(flagged) flagged to lock")
+                    self.endSession("导入清单 · \(flagged) 项待锁")
+                    self.archiveCurrentReport()
                     self.errorText = nil
                     self.selectedTab = 1
                 case .failure(let error):
@@ -532,10 +683,11 @@ final class AppModel: ObservableObject {
         }
         let snapshot = pending   // immutable capture for the background closure
         guard snapshot.candidates.contains(where: { $0.locked }) else {
-            logs.append("nothing new to lock (all selected paths already locked)")
+            appendLog("nothing new to lock (all selected paths already locked)")
             return
         }
         locking = true
+        beginSession()
         // 清空目录 + chmod 可能涉及几十个目录，放到后台线程避免卡 UI。
         let locker = self.locker
         let mcm = self.mcm
@@ -550,11 +702,12 @@ final class AppModel: ObservableObject {
                 self.lockRecords += res.applied
                 self.saveLockRecords()
                 self.locking = false
-                self.logs.append("locked \(res.applied.count), failed \(res.failed.count) (access tokens: \(handles.count))")
+                self.appendLog("locked \(res.applied.count), failed \(res.failed.count) (access tokens: \(handles.count))")
                 if !res.failed.isEmpty {
                     let names = res.failed.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
-                    self.logs.append("lock failed: \(names)")
+                    self.appendLog("lock failed: \(names)")
                 }
+                self.endSession("锁定 \(res.applied.count) 项 · 失败 \(res.failed.count) 项")
             }
         }
     }
@@ -563,6 +716,7 @@ final class AppModel: ObservableObject {
         let records = lockRecords
         guard !records.isEmpty, !locking, !scanning else { return }
         locking = true
+        beginSession()
         let locker = self.locker
         let mcm = self.mcm
         let group = self.appGroup
@@ -576,7 +730,8 @@ final class AppModel: ObservableObject {
                 self.lockRecords.removeAll()
                 self.saveLockRecords()
                 self.locking = false
-                self.logs.append("rolled back \(records.count)")
+                self.appendLog("rolled back \(records.count)")
+                self.endSession("回滚全部 · \(records.count) 项")
             }
         }
     }
@@ -585,6 +740,7 @@ final class AppModel: ObservableObject {
     func rollbackOne(_ record: LockRecord) {
         guard !locking, !scanning else { return }
         locking = true
+        beginSession()
         let target = record
         let locker = self.locker
         let mcm = self.mcm
@@ -598,7 +754,8 @@ final class AppModel: ObservableObject {
                 self.lockRecords.removeAll { $0.id == target.id }
                 self.saveLockRecords()
                 self.locking = false
-                self.logs.append("rolled back \((target.path as NSString).lastPathComponent)")
+                self.appendLog("rolled back \((target.path as NSString).lastPathComponent)")
+                self.endSession("恢复单项 · \((target.path as NSString).lastPathComponent)")
             }
         }
     }

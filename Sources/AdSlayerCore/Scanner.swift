@@ -226,10 +226,51 @@ public enum Locate {
         return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
     }
 
-    /// Read the bundle identifier from a data container's metadata plist:
-    ///   <container>/.com.apple.mobile_container_manager.metadata.plist
-    ///   -> MCMMetadataIdentifier (e.g. "com.example.app")
+    /// Bundle identifier from the container's extended attribute.
+    /// Works without permission to read the container root's metadata plist
+    /// (the sandbox token only covers `Library/Caches`, part 3):
+    ///   * iOS < 27.2: xattr "com.apple.containermanager.identifier" -> plain bundle id
+    ///   * iOS >= 27.2: xattr "com.apple.containermanager.identity" -> multi-line record
+    ///     containing "identifier: <bundle id>"
+    ///
+    /// Improvements over the `getBIDFromXattr` reference implementation:
+    ///   * two-phase `getxattr` (query size, then allocate) so long values are never
+    ///     silently truncated by a fixed 512-byte buffer
+    ///   * scans all lines for `identifier:` instead of assuming the last line holds it
+    ///   * trims whitespace / NUL padding before returning
+    public static func xattrBundleId(container: String) -> String? {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let useIdentity = os.majorVersion > 27 || (os.majorVersion == 27 && os.minorVersion >= 2)
+        let key = useIdentity ? "com.apple.containermanager.identity"
+                              : "com.apple.containermanager.identifier"
+        let size = container.withCString { path in getxattr(path, key, nil, 0, 0, 0) }
+        guard size > 0, size <= 64 * 1024 else { return nil }
+        var buf = [CChar](repeating: 0, count: size + 1)
+        let len = container.withCString { path in
+            buf.withUnsafeMutableBufferPointer { b in
+                getxattr(path, key, b.baseAddress, b.count - 1, 0, 0)
+            }
+        }
+        guard len > 0 else { return nil }
+        let str = String(cString: buf)
+        if useIdentity {
+            // 取最后一条包含 "identifier:" 的记录，兼容末尾附带其它字段的情况。
+            guard let line = str.split(separator: "\n")
+                .last(where: { $0.contains("identifier:") }) else { return nil }
+            let bid = line.replacingOccurrences(of: "identifier:", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return bid.isEmpty ? nil : bid
+        }
+        let bid = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return bid.isEmpty ? nil : bid
+    }
+
+    /// Read the bundle identifier from a data container:
+    ///   1) container xattr (needs no container-root read permission; verified across
+    ///      upstream worse_query / Erosion / Filos)
+    ///   2) fallback to `<container>/.com.apple.mobile_container_manager.metadata.plist`
     public static func metadataIdentifier(container: String) -> String? {
+        if let bid = xattrBundleId(container: container) { return bid }
         guard let dict = readMetadataPlist(container) else { return nil }
         return dict["MCMMetadataIdentifier"] as? String
     }

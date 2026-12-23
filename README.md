@@ -17,15 +17,18 @@ Sources/
     Locker.swift         # 清空 + chmod 0555 + 只读占位；记录/回滚
     Exporter.swift       # JSON 导出/导入 + 给 AI 的 prompt 文本
   AdSlayer/              # SwiftUI App（遵循 Apple HIG）
-    AdSlayerApp.swift    # AppModel：父目录一次 mint 快路径 / 逐容器 mint 并发扫描
-    Views.swift          # 扫描 / 清单（搜索、筛选）/ 锁定（单条回滚）三页
+    AdSlayerApp.swift    # AppModel：扫描调度 / 会话打包日志 / 导入锁定回滚
+    Views.swift          # 两页导航（扫描 / 结果）+ 右上角设置；Erosion 风格日志窗口
+    LogArchive.swift     # 一次操作 = 一个 .log 文件，文件内按 5 类分节；落盘/恢复/删除/分享
+    ScanArchive.swift    # 扫描清单持久化（Documents/Reports），注销/重启后仍可恢复/删除
+    RespringView.swift   # 一键注销设备（WebKit 渲染压力，横向对比 Erosion 与 GestaltEdit）
     Assets.xcassets      # AppIcon（1024 单尺寸）
 Config/
   Info.plist
   AdSlayer.entitlements  # 必须把你的 App Group 填进去
 scripts/
   gen_project.py         # 从 Sources 生成 AdSlayer.xcodeproj（含 framework 链接+嵌入）
-  lint.py                # 静态自检（括号/结构）
+  lint.py                # 静态自检 + spec guards（锚定上游常量/构建约束/UI 规则）
   scan_report.py         # 离线打分 + lock 模拟
 ```
 
@@ -60,9 +63,17 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 4. 把精简 JSON 发给 AI。AI 只需返回 `{"locked": ["/路径1", "/路径2"]}`（也兼容纯路径数组、
    全量 report、带 `locked` 的候选数组；自动剥离 markdown 代码块、容忍 `/var` 与 `/private/var` 混用）。
 5. 清单页「导入」：与当前扫描报告按路径合并（补全 app/bundle 元数据），自动跳到清单页；
-   可搜索、只看已标记、左滑单条标记或右上角「批量」全选/取消。
-6. 锁定页「按清单锁死已标记目录」（二次确认）。已锁过的路径会自动跳过，不会覆盖原始权限记录。
-7. 出问题可用「回滚全部」或每条记录旁的「恢复」（恢复原权限并清掉 `.adslayer-lock` 占位；
+   候选按**应用大类分组**，展开应用后看具体广告文件夹。
+   可搜索、只看已标记、左滑单条标记或右上角「批量」全选/取消；
+   **「导出给 AI」始终包含全部候选，标记与批量按钮只影响「锁定」页的手动选择，不影响导出。**
+6. **锁定前建议先注销设备（respring）一次**：应用多时逐个清后台很麻烦，respring 能一次清掉全部后台进程。
+   已运行的 App 可能仍持有缓存文件句柄，POSIX 权限在 `open()` 时检查，注销后句柄关闭，锁定更彻底。
+   首页「快捷操作」提供**「注销设备 (Respring)」按钮**（二次确认）。
+   普通沙盒 App 没有进程控制权，因此不是 `killall SpringBoard`，而是用户空间 WebKit 渲染压力机制
+   （横向对比 Erosion `Respring.swift` 与 GestaltEdit `NeoSpringView.swift` 后采用后者修正的 JS 开关写法）；
+   它不是稳定 Apple API，可能随 iOS 更新失效，且会关闭包括 AdSlayer 在内的所有 App，失败时可点「取消」退出黑屏。
+7. 到「结果」页底部「执行锁定」→「按清单锁死已标记目录」（二次确认）。已锁过的路径会自动跳过，不会覆盖原始权限记录。
+8. 出问题可用「回滚全部」或每条记录旁的「恢复」（恢复原权限并清掉 `.adslayer-lock` 占位；
    锁定记录持久化，重启 App 后仍可回滚）。
 
 ## 扫描性能策略
@@ -79,6 +90,60 @@ xcodebuild -project AdSlayer.xcodeproj -scheme AdSlayer -configuration Release \
 - 扫描、导入、锁定期间通过 `beginBackgroundTask` 申请短暂后台时间；仍建议保持前台。
 - 扫描结束时释放所有扩展句柄；**锁定 / 回滚前会重新 mint**（`mintAccessHandles`），
   否则没有扩展时 `chmod` / 删除会被沙盒拒绝。
+
+## 应用身份解析（横向对比后的选型）
+
+`MCM.mint()` 固定给 `Library/Caches`（`partCaches = 3`）签扩展，拿不到容器根 metadata plist，
+因此必须另找通道解析应用身份。对比过四条路径：
+
+| 通道 | 得到的 | 结论 |
+|---|---|---|
+| `getxattr com.apple.containermanager.identifier` / `identity` | Bundle ID | 上游 `worse_query`、Erosion、Filos 共同验证；普通沙盒可读 ✅ 采用 |
+| 容器根 `.com.apple.mobile_container_manager.metadata.plist` 的 `MCMMetadataInfoPlist` | 本地化应用名（`CFBundleDisplayName` / `CFBundleName`） | 当前 `partCaches=3` 读不到；保留作自动升级 ⚠️ |
+| `LSApplicationWorkspace` / `LSApplicationProxy.localizedName` | 本地化应用名 | 私有 API + 平台权限（`canmaplsdatabase`），自签 App 不可用 ❌ |
+| `LSCopyApplicationURLsForBundleIdentifier` | — | Apple 文档标注仅 macOS 10.10–12，iOS 不存在 ❌ |
+
+Erosion 文件浏览器实际是把 xattr 返回的 **Bundle ID 直接当成容器显示名**（`FileItemHelpers.swift`），
+并非中文本地化应用名。AdSlayer 不照搬这个做法，而是把两者明确拆开：
+分组主键用稳定的 Bundle ID，标题优先使用容器 Info.plist 的本地化应用名（可读时），
+否则显示 Bundle ID 并在副标题标明，不把 Bundle ID 冒充成中文应用名。
+`Locate.xattrBundleId` 相比参考实现做了两处改进：两阶段 `getxattr` 动态取长度避免 512 字节截断；
+在 `identity` 的所有行中定位 `identifier:` 而非假定最后一行。
+
+## 首页布局、导航、日志显示与版本管理
+
+- 底部胶囊导航只有**两页**：「扫描」与「结果」。设置入口在首页右上角圆形齿轮（结果页也提供同一入口）。
+- 首页仿 Erosion 真机截图：大标题 `AdSlayer` + `>_ 运行日志` 分区 + 双层圆角终端窗
+  (`LogWindow`，外层 30 圆角卡片、内层 22 圆角终端区，300 高可上下滑动，13pt 等宽纯文本逐行上推，
+  最新一条在最下方自动滚底) + 日志下方灰色小字状态行（`v0.2.0 · iOS … (iPhone18,4) · 状态`，
+  **不单独成框**) + `⚙ 快捷操作` 橙色按钮卡片（开始/重新扫描、注销设备、查看结果）。
+  自适应深浅色（黑/浅灰底、深灰/白卡片、橙色强调）。
+- **日志窗口严格单行**：`lineLimit(1)` + `fixedSize(horizontal: true, vertical: false)` + 窗口右缘裁切，
+  每行只对应一条日志，超长内容向右延伸并隐藏，不换行、不折叠、不产生横向滚动条。
+- **字体层级**：`Font.eros*` 统一 iOS 原生字重与字号（48pt 粗体大标题 / 23pt medium 分区标题 /
+  21pt medium 操作行 / 13pt 等宽终端 / subheadline 列表标题 / caption2 等宽数字与状态小字），
+  界面用系统无衬线，等宽只给日志与数字，行高固定，避免网页式粗细混排。
+- 日志历史记录、清空/拷贝当前日志、深度扫描开关、关于信息**全部收进「设置」**；
+  扫描结果页负责搜索、导出/导入、标记、应用分组与执行锁定/回滚。
+- `AppModel.logs` 为 `[LogEntry]`，每条带 `HH:mm:ss` 生成时间，统一经 `appendLog(_:)` 写入（上限 300 条）；
+  首页终端窗只显示文本行，设置页日志文件详情显示逐条时间戳。
+- pathleak 的高频 inode / 容器读数只刷新进度行（`progress.current`），**不写进日志**，避免数百条重复行刷屏。
+- **一次操作 = 一个日志文件**：扫描 / 导入 / 锁定 / 回滚从开始到结束的全部日志由
+  `beginSession()` → `endSession(_:)` 通过 `LogArchive` 落盘到 `Documents/Logs/AdSlayer-<时间戳>-<短码>.log`
+  （单文件自包含，不建 sidecar）。文件头部记录标题、起止时间与条目数，正文按 5 类分节：
+  `【1】环境与授权`、`【2】容器定位`、`【3】扫描与候选`、`【4】导入 · 锁定 · 回滚`、`【5】结果与异常`，
+  每节按时间顺序逐条保留原始日志。「设置 → 日志历史记录」一行对应一个文件，
+  点进去按分类分节查看明细，右上角可分享；**左滑单条删除或点「全部删除」**；最多保留 30 个文件。
+- **历史扫描清单（持久化，不存 RAM）**：`ScanArchive` 把每次扫描完成、取消但保留部分结果、
+  以及成功导入的清单以完整 `ScanReport` JSON 存到 `Documents/Reports/AdSlayer-report-<时间戳>-<短码>.json`。
+  注销设备（Respring）会杀掉所有 App 并清空内存，重启后 `AppModel.init()` 自动恢复最新一份，
+  结果不再丢失。「设置 → 历史扫描清单」可点一条恢复为当前结果、分享该 JSON、左滑单条删除或全部删除；
+  分区内 `Stepper` 可自定义保留份数（1–50，默认 10），超出自动清理最旧文件。
+- **三类日志/清单均可删除**：当前运行日志「清空当前日志」；历史日志单条/全部删除；历史扫描清单单条/全部删除。
+  全部删除均有二次确认；单条删除用左滑操作。
+- 版本号以 `scripts/gen_project.py` 的 `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` 为单一来源，
+  `Config/Info.plist` 引用 `$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`；
+  每改一版递增一位。当前版本 **0.2.0**。
 
 ## 路径安全（可锁范围）
 

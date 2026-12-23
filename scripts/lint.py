@@ -117,6 +117,10 @@ for p in all_swift:
     for i, line in enumerate(s.splitlines(), 1):
         if re.search(r'\.count\s*==\s*0\b', line):
             hygiene_fail.append("%s:%d use .isEmpty instead of .count == 0" % (name, i))
+    # 5) App-layer files that reference AdSlayerCore types must import the module.
+    if os.path.basename(os.path.dirname(p)) == 'AdSlayer' and 'import AdSlayerCore' not in s:
+        if re.search(r'\b(Exporter|ScanReport|Candidate|LockRecord|Scanner|Locker|MCM|PathLeak)\b', s):
+            hygiene_fail.append("%s uses AdSlayerCore types without import AdSlayerCore" % name)
 if hygiene_fail:
     print("HYGIENE FAIL:")
     for x in hygiene_fail: print("  " + x)
@@ -152,16 +156,136 @@ if 'PathLeak.children' not in app_text:
 if 'mintAccessHandles' not in app_text:
     spec_fail.append('AdSlayerApp.swift: lock/rollback must re-mint sandbox extensions')
 
-# 进度/日志可见性：pathleak 阶段必须上报进度并打心跳日志，否则 UI 停在 0/0 看起来像卡死。
+# 进度可见性：pathleak 阶段必须上报进度，否则 UI 停在 0/0 看起来像卡死。
 leak = open(os.path.join(SRC, 'AdSlayerCore', 'PathLeak.swift'), encoding='utf-8').read()
 if 'onProgress' not in leak:
     spec_fail.append('PathLeak.swift: children() must expose onProgress so the slow inode walk is visible')
-if 'onProgress:' not in app_text or 'pathleak: 找到第' not in app_text:
-    spec_fail.append('AdSlayerApp.swift: pathleak step must wire onProgress and log discovered containers')
+if 'onProgress:' not in app_text or '正在定位容器：已找到' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: pathleak step must wire onProgress to the progress line')
 if 'postStatus' not in app_text:
     spec_fail.append('AdSlayerApp.swift: scan phase status (postStatus) missing')
 if not os.path.exists(os.path.join(SRC, 'AdSlayerCore', 'PathLeak.swift')):
     spec_fail.append('AdSlayerCore/PathLeak.swift missing')
+
+# 日志刷屏防护：高频 inode/容器读数只能刷进度行，不能写进日志。
+if 'postLog("pathleak: 找到第' in app_text or 'postLog("pathleak: 已检查' in app_text:
+    spec_fail.append('AdSlayerApp.swift: high-frequency pathleak readings must not be written to logs')
+# 带时间戳的日志模型与统一写入入口。
+if 'struct LogEntry: Identifiable, Equatable' not in app_text or 'f.dateFormat = "HH:mm:ss"' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: timestamped LogEntry / HH:mm:ss formatter missing')
+if '@Published var logs: [LogEntry]' not in app_text or 'func appendLog(_ line: String)' not in app_text or 'let entry = LogEntry(time: Date(), text: line)' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: logs must be [LogEntry] appended only via appendLog(_:)')
+# 一次行为从开始到完成打包成一条会话记录（设置/锁定页按会话展示）
+for needle, desc in [
+    ('struct LogSession: Identifiable, Equatable', 'session-packed log model'),
+    ('@Published private(set) var sessions: [LogSession]', 'published sessions'),
+    ('func beginSession()', 'session start hook'),
+    ('func endSession(_ title: String)', 'session end hook'),
+    ('@Published var respringRequested = false', 'respring presentation trigger'),
+    ('.fullScreenCover(isPresented: $model.respringRequested)', 'respring sheet presentation'),
+    ('func clearLogs()', 'settings must be able to clear the current log window'),
+    ('var fileURL: URL? = nil', 'each session must point to its single log file'),
+    ('LogArchive.write(session)', 'each session must be persisted as one categorized log file'),
+    ('LogArchive.loadSessions()', 'history must be restored from log files on launch'),
+    ('@Published private(set) var reportHistory: [ScanArchiveItem]', 'persistent scan-report history'),
+    ('@Published var maxReportHistory: Int', 'configurable history retention limit'),
+    ('ScanArchive.save(r, limit: maxReportHistory)', 'archive each scan/import to flash storage'),
+    ('ScanArchive.latestReport()', 'auto-restore latest scan report after respring/relaunch'),
+    ('func deleteLogSession(_ session: LogSession)', 'delete a single log file'),
+    ('func deleteAllLogSessions()', 'delete all log files'),
+    ('func deleteReportHistory(_ item: ScanArchiveItem)', 'delete a single scan report'),
+    ('func deleteAllReportHistory()', 'delete all scan reports'),
+    ('func restoreReportHistory(_ item: ScanArchiveItem)', 'restore an archived scan report'),
+]:
+    if needle not in app_text:
+        spec_fail.append('AdSlayerApp.swift missing: ' + desc)
+
+archive = open(os.path.join(SRC, 'AdSlayer', 'LogArchive.swift'), encoding='utf-8').read()
+for needle, desc in [
+    ('enum LogCategory: Int, CaseIterable, Sendable', 'in-file log categories'),
+    ('static func groupedEntries(_ entries: [LogEntry])', 'categorized grouping inside one file'),
+    ('static func render(_ session: LogSession)', 'single-file renderer with header + categorized sections'),
+    ('static func write(_ session: LogSession)', 'one session = one .log file'),
+    ('static func loadSessions()', 'restore session list from .log files'),
+    ('static func delete(_ url: URL)', 'delete a single log file'),
+    ('static func deleteAll()', 'delete all log files'),
+    ('static func share(_ url: URL)', 'share a single session log file'),
+]:
+    if needle not in archive:
+        spec_fail.append('LogArchive.swift missing: ' + desc)
+
+respring = open(os.path.join(SRC, 'AdSlayer', 'RespringView.swift'), encoding='utf-8').read()
+for needle, desc in [
+    ('struct RespringSheet: View', 'one-tap respring sheet'),
+    ('configuration.defaultWebpagePreferences.allowsContentJavaScript = true',
+     'WebKit JS must be enabled on the configuration, not on a discarded temporary preferences object'),
+    ('configuration.websiteDataStore = .nonPersistent()', 'non-persistent WebKit data store'),
+]:
+    if needle not in respring:
+        spec_fail.append('RespringView.swift missing: ' + desc)
+
+views = open(os.path.join(SRC, 'AdSlayer', 'Views.swift'), encoding='utf-8').read()
+if 'model.logs.append(' in views:
+    spec_fail.append('Views.swift: bypasses appendLog(_:) with model.logs.append')
+# 设置/锁定页必须按会话打包，不能把全量日志直接铺开
+for raw in ['ForEach(model.logs', 'ForEach(Array(model.logs']:
+    if raw in views:
+        spec_fail.append('Views.swift: raw log dump must be replaced by session-packed SessionLogSection')
+for needle, desc in [
+    ('struct SectionTitle: View', 'Erosion-style section title'),
+    ('SectionTitle(title: "运行日志", symbol: "terminal")', 'Erosion-style running log section'),
+    ('SectionTitle(title: "快捷操作", symbol: "gearshape")', 'Erosion-style quick actions section'),
+    ('Color.erosOuterCard', 'Erosion-style outer rounded card'),
+    ('Color.erosInnerCard', 'Erosion-style inner terminal platter'),
+    ('struct LogWindow: View', 'home fixed log window'),
+    ('ScrollViewReader', 'auto-scroll log window to newest entry'),
+    ('.frame(height: windowHeight)', 'home log window must have a fixed height'),
+    ('proxy.scrollTo(last.id, anchor: .bottom)', 'newest log must sit at the bottom'),
+    ('.lineLimit(1)', 'home log lines must never wrap'),
+    ('.fixedSize(horizontal: true, vertical: false)', 'home log lines must clip at the right edge instead of wrapping'),
+    ('.clipShape(RoundedRectangle(cornerRadius: 22))', 'home log window must clip overflowing lines'),
+    ('static let erosTerminal', 'iOS-native typography scale'),
+    ('private var statusLine: String', 'status must be a small caption under the log, not a separate box'),
+    ('actionRow("注销设备 (Respring)")', 'home must have a real respring button'),
+    ('model.respringRequested = true', 'respring button must trigger the respring sheet'),
+    ('if model.selectedTab == 0', 'two-page root navigation'),
+    ('tabButton(title: "扫描"', 'first page tab'),
+    ('tabButton(title: "结果"', 'second page tab'),
+    ('struct SettingsView: View', 'settings sheet'),
+    ('struct SessionLogSection: View', 'session-packed log section in settings'),
+    ('struct ReportHistorySection: View', 'settings must present persistent scan-report history'),
+    ('Stepper(value: $model.maxReportHistory', 'configurable scan-report retention count'),
+    ('model.deleteLogSession(session)', 'individual log file deletion'),
+    ('model.deleteReportHistory(item)', 'individual scan report deletion'),
+    ('model.deleteAllLogSessions()', 'delete all log files with confirmation'),
+    ('model.deleteAllReportHistory()', 'delete all scan reports with confirmation'),
+    ('Text("日志历史记录")', 'settings must present one log file per operation'),
+    ('SessionDetailView(session: session)', 'tap a session to reveal its categorized entries'),
+    ('LogArchive.groupedEntries(session.entries)', 'session detail must group entries by category inside one file'),
+    ('LogArchive.share(url)', 'session detail must be able to share the single log file'),
+    ('LogEntryRow(entry: entry, compact: false)', 'session detail must render separate timestamped rows'),
+    ('Text("执行锁定")', 'lock actions merged into results page'),
+    ('建议先注销设备清空后台再执行', 'lock confirmation must remind the user to respring first'),
+    ('private struct AppBucket: Identifiable', 'candidate list must group by app'),
+    ('groupedCandidates(', 'candidate list must use app grouping'),
+    ('DisclosureGroup', 'app groups must be collapsible'),
+]:
+    if needle not in views:
+        spec_fail.append('Views.swift missing: ' + desc)
+
+scanner = open(os.path.join(SRC, 'AdSlayerCore', 'Scanner.swift'), encoding='utf-8').read()
+for needle, desc in [
+    ('com.apple.containermanager.identifier', 'iOS < 27.2 container xattr key'),
+    ('com.apple.containermanager.identity', 'iOS >= 27.2 container xattr key'),
+    ('public static func xattrBundleId(container: String)', 'xattr bundle id resolution'),
+    ('MCMMetadataInfoPlist', 'localized display name from embedded Info.plist when readable'),
+]:
+    if needle not in scanner:
+        spec_fail.append('Scanner.swift missing: ' + desc)
+
+plist = open(os.path.join(ROOT, 'Config', 'Info.plist'), encoding='utf-8').read()
+if '$(MARKETING_VERSION)' not in plist or '$(CURRENT_PROJECT_VERSION)' not in plist:
+    spec_fail.append('Config/Info.plist: version must reference build settings')
 
 pbx_path = os.path.join(ROOT, 'AdSlayer.xcodeproj', 'project.pbxproj')
 if os.path.exists(pbx_path):
@@ -170,8 +294,11 @@ if os.path.exists(pbx_path):
         spec_fail.append('project.pbxproj: AdSlayerCore Debug/Release must set DYLIB_INSTALL_NAME_BASE=@rpath')
     if '@executable_path/Frameworks' not in pbx_text:
         spec_fail.append('project.pbxproj: app target missing @executable_path/Frameworks rpath')
-    if 'PathLeak.swift' not in pbx_text:
-        spec_fail.append('project.pbxproj: PathLeak.swift not in project (re-run scripts/gen_project.py)')
+    for src_name in ('PathLeak.swift', 'RespringView.swift', 'LogArchive.swift', 'ScanArchive.swift'):
+        if src_name not in pbx_text:
+            spec_fail.append('project.pbxproj: %s not in project (re-run scripts/gen_project.py)' % src_name)
+    if pbx_text.count('MARKETING_VERSION = 0.2.0;') != 4 or pbx_text.count('CURRENT_PROJECT_VERSION = 1;') != 4:
+        spec_fail.append('project.pbxproj: all 4 configurations must be 0.2.0 / 1 (re-run scripts/gen_project.py)')
 
 wf_path = os.path.join(ROOT, '.github', 'workflows', 'build-ipa.yml')
 if os.path.exists(wf_path):
