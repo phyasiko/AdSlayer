@@ -235,6 +235,12 @@ for needle, desc in [
     if needle not in app_text:
         spec_fail.append('AdSlayerApp.swift missing: ' + desc)
 
+# 编译守卫：Array.removeLast(_:) 返回 Void，赋给变量再遍历会编译失败（0.2.0 首次 CI 就挂在这）。
+if '= sessions.removeLast(' in app_text:
+    spec_fail.append('AdSlayerApp.swift: Array.removeLast(_:) returns Void; cannot bind/traverse it')
+if 'Array(sessions.dropFirst(30))' not in app_text:
+    spec_fail.append('AdSlayerApp.swift: endSession overflow must be sliced before removeLast')
+
 # 反写检查：removeAll 条件必须是「不在失败集合里」（移除成功的），不能反过来。
 if 'self.lockRecords.removeAll { failedSet.contains($0.path) }' in app_text:
     spec_fail.append('AdSlayerApp.swift: rollback removeAll is inverted (would drop failed records)')

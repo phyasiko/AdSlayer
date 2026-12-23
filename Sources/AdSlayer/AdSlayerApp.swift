@@ -489,7 +489,9 @@ final class AppModel: ObservableObject {
         session.fileURL = LogArchive.write(session)
         sessions.insert(session, at: 0)
         if sessions.count > 30 {
-            let overflow = sessions.removeLast(sessions.count - 30)
+            // Array.removeLast(_:) 返回 Void（不是被移除的元素），必须先取出再删。
+            let overflow = Array(sessions.dropFirst(30))
+            sessions.removeLast(overflow.count)
             for old in overflow {
                 if let url = old.fileURL { try? FileManager.default.removeItem(at: url) }
             }
