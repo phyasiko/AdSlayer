@@ -72,6 +72,17 @@ struct LogSession: Identifiable, Equatable {
     let title: String
     let entries: [LogEntry]
     var fileURL: URL? = nil
+    /// 分类数在创建时算一次，列表渲染不再每次 body 重新分组。
+    let categoryCount: Int
+
+    init(startedAt: Date, endedAt: Date, title: String, entries: [LogEntry], fileURL: URL? = nil) {
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.title = title
+        self.entries = entries
+        self.fileURL = fileURL
+        self.categoryCount = LogArchive.groupedEntries(entries).count
+    }
 
     var timeRangeText: String {
         "\(logTimeFormatter.string(from: startedAt))–\(logTimeFormatter.string(from: endedAt))"
@@ -79,10 +90,6 @@ struct LogSession: Identifiable, Equatable {
 
     var fileName: String {
         fileURL?.lastPathComponent ?? "未落盘"
-    }
-
-    var categoryCount: Int {
-        LogArchive.groupedEntries(entries).count
     }
 }
 
@@ -115,8 +122,15 @@ final class AppModel: ObservableObject {
         didSet {
             guard oldValue != maxReportHistory else { return }
             UserDefaults.standard.set(maxReportHistory, forKey: "adslayer.maxReportHistory")
-            ScanArchive.prune(limit: maxReportHistory)
-            refreshReportHistory()
+            let limit = maxReportHistory
+            // 清理文件 + 重扫目录解码都在后台做，避免拖动 Stepper 时主线程卡顿。
+            diskQueue.async { [weak self] in
+                ScanArchive.prune(limit: limit)
+                let items = ScanArchive.loadItems()
+                DispatchQueue.main.async { @MainActor [weak self] in
+                    self?.reportHistory = items
+                }
+            }
         }
     }
     @Published var respringRequested = false
@@ -129,6 +143,8 @@ final class AppModel: ObservableObject {
 
     let mcm: MCM?
     let locker = Locker()
+    /// 历史清单/日志的磁盘读写统一串行，避免并发 prune / 重扫互相踩，也保序。
+    private let diskQueue = DispatchQueue(label: "com.adslayer.disk", qos: .utility)
 
     // These three are touched from nonisolated helper methods (and the
     // background scan thread); they are protected by cancelLock / main-thread
@@ -149,11 +165,20 @@ final class AppModel: ObservableObject {
         Self.installDocumentPickerCopyFix()
         self.mcm = MCM()
         self.lockRecords = Self.loadLockRecords()
-        self.sessions = LogArchive.loadSessions()
-        self.reportHistory = ScanArchive.loadItems()
-        // 注销设备或重启 App 会清空内存；自动恢复最近一份扫描清单，
-        // 避免用户重新扫描一遍。
-        if self.report == nil { self.report = ScanArchive.latestReport() }
+        // 启动时不要把磁盘读同步压在首帧上：30 个日志文件解析 + 最多 50 份历史
+        // 清单 JSON 解码都放后台，完成后再回主线程填进空的 @Published 状态。
+        // 用 isEmpty / == nil 判定，避免覆盖用户在加载期间新建的状态。
+        diskQueue.async { [weak self] in
+            let sessions = LogArchive.loadSessions()
+            let history = ScanArchive.loadItems()
+            let latest = ScanArchive.latestReport()
+            DispatchQueue.main.async { @MainActor [weak self] in
+                guard let self = self else { return }
+                if self.sessions.isEmpty { self.sessions = sessions }
+                if self.reportHistory.isEmpty { self.reportHistory = history }
+                if self.report == nil { self.report = latest }
+            }
+        }
     }
 
     /// SwiftUI `.fileImporter` 底层用 UIDocumentPickerViewController(asCopy: false)
@@ -426,13 +451,18 @@ final class AppModel: ObservableObject {
 
     nonisolated private func postProgress(_ done: Int, _ total: Int, _ current: String) {
         DispatchQueue.main.async { @MainActor [weak self] in
-            self?.progress = (done, total, current)
+            guard let self = self else { return }
+            // 值没变就不写 @Published：避免 SwiftUI 无意义的整页重算。
+            let p = self.progress
+            if p.done == done && p.total == total && p.current == current { return }
+            self.progress = (done, total, current)
         }
     }
 
     nonisolated private func postStatus(_ text: String) {
         DispatchQueue.main.async { @MainActor [weak self] in
-            self?.status = text
+            guard let self = self else { return }
+            if self.status != text { self.status = text }
         }
     }
 
@@ -484,14 +514,27 @@ final class AppModel: ObservableObject {
 
     // MARK: - Persistent history (flash storage, survives respring)
 
+    /// 历史清单的磁盘解码放后台（最多几十份 JSON），避免切换/刷新时卡主线程。
     private func refreshReportHistory() {
-        reportHistory = ScanArchive.loadItems()
+        diskQueue.async { [weak self] in
+            let items = ScanArchive.loadItems()
+            DispatchQueue.main.async { @MainActor [weak self] in
+                self?.reportHistory = items
+            }
+        }
     }
 
     private func archiveCurrentReport() {
         guard let r = report else { return }
-        ScanArchive.save(r, limit: maxReportHistory)
-        refreshReportHistory()
+        let limit = maxReportHistory
+        // 编码 + 写盘 + 重扫目录都不在主线程做，避免扫描结束瞬间掉帧。
+        diskQueue.async { [weak self] in
+            ScanArchive.save(r, limit: limit)
+            let items = ScanArchive.loadItems()
+            DispatchQueue.main.async { @MainActor [weak self] in
+                self?.reportHistory = items
+            }
+        }
     }
 
     func deleteLogSession(_ session: LogSession) {
@@ -516,15 +559,22 @@ final class AppModel: ObservableObject {
     }
 
     func restoreReportHistory(_ item: ScanArchiveItem) {
-        guard let r = ScanArchive.loadReport(item) else {
-            errorText = "历史清单无法读取：\(item.fileName)"
-            return
+        // 读一份报告可能几百 KB JSON，解码放后台再回主线程。
+        diskQueue.async { [weak self] in
+            let loaded = ScanArchive.loadReport(item)
+            DispatchQueue.main.async { @MainActor [weak self] in
+                guard let self = self else { return }
+                guard let r = loaded else {
+                    self.errorText = "历史清单无法读取：\(item.fileName)"
+                    return
+                }
+                self.report = r
+                self.status = "restored: \(r.candidates.count) candidates"
+                self.beginSession()
+                self.appendLog("restored report from \(item.fileName)")
+                self.endSession("恢复历史清单 · \(r.candidates.count) 项")
+            }
         }
-        report = r
-        status = "restored: \(r.candidates.count) candidates"
-        beginSession()
-        appendLog("restored report from \(item.fileName)")
-        endSession("恢复历史清单 · \(r.candidates.count) 项")
     }
 
     nonisolated private func finishCancelled(partial: ScanReport) {
@@ -696,6 +746,17 @@ final class AppModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let handles = Self.mintAccessHandles(mcm: mcm, group: group, targetPaths: targets)
             defer { if let mcm = mcm { for h in handles { mcm.release(handle: h) } } }
+            // 没有扩展就拿不到任何容器权限：直接汇报失败原因，不做注定全部失败的空跑。
+            if handles.isEmpty {
+                DispatchQueue.main.async { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    self.locking = false
+                    self.errorText = "无法获取访问授权（App Group 未配置或 entitlement 缺失），未执行锁定"
+                    self.appendLog("ERROR: 没有可用的 sandbox 扩展，锁定未执行")
+                    self.endSession("锁定失败 · 无访问授权")
+                }
+                return
+            }
             let res = locker.apply(report: snapshot)
             DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
@@ -724,14 +785,31 @@ final class AppModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let handles = Self.mintAccessHandles(mcm: mcm, group: group, targetPaths: targets)
             defer { if let mcm = mcm { for h in handles { mcm.release(handle: h) } } }
-            locker.rollback(records)
+            if handles.isEmpty {
+                DispatchQueue.main.async { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    self.locking = false
+                    self.errorText = "无法获取访问授权（App Group 未配置或 entitlement 缺失），未执行回滚"
+                    self.appendLog("ERROR: 没有可用的 sandbox 扩展，回滚未执行")
+                    self.endSession("回滚失败 · 无访问授权")
+                }
+                return
+            }
+            let failed = locker.rollback(records)
+            let failedSet = Set(failed)
+            let okCount = records.count - failed.count
             DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
-                self.lockRecords.removeAll()
+                // 只移除真正恢复成功的记录；失败的留着可重试。
+                self.lockRecords.removeAll { failedSet.contains($0.path) }
                 self.saveLockRecords()
                 self.locking = false
-                self.appendLog("rolled back \(records.count)")
-                self.endSession("回滚全部 · \(records.count) 项")
+                self.appendLog("rolled back \(okCount), failed \(failed.count)")
+                if !failed.isEmpty {
+                    let names = failed.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+                    self.appendLog("rollback failed: \(names)")
+                }
+                self.endSession("回滚全部 · 成功 \(okCount) 项 · 失败 \(failed.count) 项")
             }
         }
     }
@@ -748,14 +826,29 @@ final class AppModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let handles = Self.mintAccessHandles(mcm: mcm, group: group, targetPaths: [target.path])
             defer { if let mcm = mcm { for h in handles { mcm.release(handle: h) } } }
-            locker.rollback(target)
+            if handles.isEmpty {
+                DispatchQueue.main.async { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    self.locking = false
+                    self.errorText = "无法获取访问授权（App Group 未配置或 entitlement 缺失），未执行恢复"
+                    self.appendLog("ERROR: 没有可用的 sandbox 扩展，恢复未执行")
+                    self.endSession("恢复失败 · 无访问授权")
+                }
+                return
+            }
+            let failed = locker.rollback(target)
             DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
-                self.lockRecords.removeAll { $0.id == target.id }
-                self.saveLockRecords()
                 self.locking = false
-                self.appendLog("rolled back \((target.path as NSString).lastPathComponent)")
-                self.endSession("恢复单项 · \((target.path as NSString).lastPathComponent)")
+                if failed.isEmpty {
+                    self.lockRecords.removeAll { $0.id == target.id }
+                    self.saveLockRecords()
+                    self.appendLog("rolled back \((target.path as NSString).lastPathComponent)")
+                    self.endSession("恢复单项 · \((target.path as NSString).lastPathComponent)")
+                } else {
+                    self.appendLog("ERROR: 恢复失败 \((target.path as NSString).lastPathComponent)")
+                    self.endSession("恢复失败 · \((target.path as NSString).lastPathComponent)")
+                }
             }
         }
     }

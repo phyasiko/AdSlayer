@@ -147,21 +147,28 @@ public final class Locker: @unchecked Sendable {
         return (applied, failed)
     }
 
-    /// Restore a single previously locked entry.
-    public func rollback(_ record: LockRecord) {
+    /// Restore a single previously locked entry. Returns paths that could not
+    /// be restored (empty array = fully restored).
+    @discardableResult
+    public func rollback(_ record: LockRecord) -> [String] {
         rollback([record])
     }
 
     /// Restore a set of previously locked entries using the saved LockRecords.
-    public func rollback(_ records: [LockRecord]) {
+    /// 返回无法恢复的路径（chmod 失败 / 路径不安全）；为空表示全部成功。
+    /// 没有沙盒扩展权限时 chmod 会失败——绝不能当成功，调用方需保留失败记录。
+    @discardableResult
+    public func rollback(_ records: [LockRecord]) -> [String] {
+        var failed: [String] = []
         for r in records {
-            guard Self.isSafeToLock(r.path) else { continue }
+            guard Self.isSafeToLock(r.path) else { failed.append(r.path); continue }
             // Restore original permissions first, then remove our marker file.
             // Contents that were cleared can't be undeleted here.
-            chmod(r.path, mode_t(r.originalMode))
+            guard chmod(r.path, mode_t(r.originalMode)) == 0 else { failed.append(r.path); continue }
             let marker = (r.path as NSString).appendingPathComponent(".adslayer-lock")
             try? FileManager.default.removeItem(atPath: marker)
         }
+        return failed
     }
 
     /// Verify a path is currently read-only (matching the lock).

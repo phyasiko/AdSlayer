@@ -145,6 +145,19 @@ Erosion 文件浏览器实际是把 xattr 返回的 **Bundle ID 直接当成容�
   `Config/Info.plist` 引用 `$(MARKETING_VERSION)` / `$(CURRENT_PROJECT_VERSION)`；
   每改一版递增一位。当前版本 **0.2.0**。
 
+## 主线程与性能（0.2.0 复查）
+
+- 启动不再同步读盘：`AppModel.init` 只读 lock-records，日志会话 / 历史清单 / 最新报告
+  由串行后台队列 `diskQueue`（`com.adslayer.disk`）加载后回主线程填充。
+- 历史清单的保存、清理（`prune`）、重扫目录（`loadItems`）和单份恢复解码全部走 `diskQueue`；
+  串行队列保证快速拖动 Stepper 时不会被乱序的 prune 误删。
+- `LogWindow` 改为 `Equatable` + `.equatable()`：扫描进度（每秒多次 `@Published`）
+  不再重排最多 300 行的日志窗口；`postProgress` / `postStatus` 值不变时不发布。
+- `sysctl hw.machine` 与版本号缓存进 `CachedSystemInfo`，不再每次 body 求值都调用。
+- `LogSession.categoryCount` 在创建时算一次；`ListView.lockSection` 的已标记统计只过滤一次。
+- 锁定 / 回滚 / 单条恢复：`mintAccessHandles` 返回空（没有沙盒扩展）时直接报错不出空跑；
+  `Locker.rollback` 返回恢复失败的路径（chmod 失败不再当成功），失败记录保留在 lock-records 里可重试。
+
 ## 路径安全（可锁范围）
 
 - 只能锁 `/var/mobile/Containers/Data/Application/<UUID>/Library/Caches/...` 或 `.../tmp/...`

@@ -10,16 +10,26 @@ func formatBytes(_ n: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
 }
 
+/// 这些值在 body 里被高频读取（进度每跳一次就重新求值），缓存起来：
+/// sysctlbyname / Info.plist 不必每次 body 都重新查。
+private enum CachedSystemInfo {
+    static let modelIdentifier: String? = {
+        var buf = [CChar](repeating: 0, count: 64)
+        var size = buf.count
+        let rc = sysctlbyname("hw.machine", &buf, &size, nil, 0)
+        return rc == 0 ? String(cString: buf) : nil
+    }()
+    static let appVersion: String =
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+}
+
 private func appVersionText() -> String {
-    let info = Bundle.main.infoDictionary
-    return info?["CFBundleShortVersionString"] as? String ?? "?"
+    // 版本号只显示 主.次.修订 三段，不带 (build) 括号后缀。
+    CachedSystemInfo.appVersion
 }
 
 private func deviceModelIdentifier() -> String {
-    var buf = [CChar](repeating: 0, count: 64)
-    var size = buf.count
-    let rc = sysctlbyname("hw.machine", &buf, &size, nil, 0)
-    return rc == 0 ? String(cString: buf) : UIDevice.current.model
+    CachedSystemInfo.modelIdentifier ?? UIDevice.current.model
 }
 
 /// Erosion 风格配色：自适应深浅色（黑 / 浅灰底、双层圆角卡片、橙色强调）。
@@ -137,10 +147,15 @@ private struct SectionTitle: View {
 /// Erosion 风格日志窗口：外层大圆角卡片 + 内层圆角终端区，等宽纯文本逐行上推，
 /// 最新一条在最下方，固定高度且可上下滑动。
 /// 每行严格只显示一条日志且不换行：超长内容向右延伸并被窗口右边界裁切。
-struct LogWindow: View {
+struct LogWindow: View, Equatable {
     let entries: [LogEntry]
     private let windowHeight: CGFloat = 300
     private let lineHeight: CGFloat = 19
+
+    /// 进度刷新不应把整个日志窗口重排：只有日志数组变化时才重新求值 body。
+    static func == (lhs: LogWindow, rhs: LogWindow) -> Bool {
+        lhs.entries == rhs.entries
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -489,7 +504,7 @@ struct ScanView: View {
                             .padding(.top, 30)
                             .padding(.bottom, 14)
 
-                        LogWindow(entries: model.logs)
+                        LogWindow(entries: model.logs).equatable()
 
                         Text(statusLine)
                             .font(.erosStatus)
@@ -695,10 +710,6 @@ struct ListView: View {
 
     private var flagged: [Candidate] {
         model.report?.candidates.filter { $0.locked } ?? []
-    }
-
-    private var flaggedBytes: Int64 {
-        flagged.reduce(Int64(0)) { $0 + $1.totalBytes }
     }
 
     private var recentRecords: [LockRecord] {
@@ -921,8 +932,10 @@ struct ListView: View {
 
     @ViewBuilder
     private var lockSection: some View {
+        let flaggedNow = flagged
+        let flaggedBytesNow = flaggedNow.reduce(Int64(0)) { $0 + $1.totalBytes }
         Section {
-            LabeledContent("已标记候选", value: "\(flagged.count)（\(formatBytes(flaggedBytes))）")
+            LabeledContent("已标记候选", value: "\(flaggedNow.count)（\(formatBytes(flaggedBytesNow))）")
             LabeledContent("已锁目录（可回滚）", value: "\(model.lockRecords.count)")
             Button {
                 confirmLock = true
@@ -936,7 +949,7 @@ struct ListView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(flagged.isEmpty || model.locking || model.scanning)
+            .disabled(flaggedNow.isEmpty || model.locking || model.scanning)
             Button("回滚全部（恢复权限）") { model.rollbackLocks() }
                 .disabled(model.lockRecords.isEmpty || model.locking || model.scanning)
         } header: {

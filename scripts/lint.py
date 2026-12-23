@@ -189,7 +189,7 @@ for needle, desc in [
     ('LogArchive.loadSessions()', 'history must be restored from log files on launch'),
     ('@Published private(set) var reportHistory: [ScanArchiveItem]', 'persistent scan-report history'),
     ('@Published var maxReportHistory: Int', 'configurable history retention limit'),
-    ('ScanArchive.save(r, limit: maxReportHistory)', 'archive each scan/import to flash storage'),
+    ('ScanArchive.save(r, limit: limit)', 'archive each scan/import to flash storage (off main)'),
     ('ScanArchive.latestReport()', 'auto-restore latest scan report after respring/relaunch'),
     ('func deleteLogSession(_ session: LogSession)', 'delete a single log file'),
     ('func deleteAllLogSessions()', 'delete all log files'),
@@ -213,6 +213,20 @@ for needle, desc in [
 ]:
     if needle not in archive:
         spec_fail.append('LogArchive.swift missing: ' + desc)
+
+# 回滚/锁定：没有访问授权必须明确失败；回滚失败的记录必须保留（不能静默当成功）。
+locker = open(os.path.join(SRC, 'AdSlayerCore', 'Locker.swift'), encoding='utf-8').read()
+if 'guard chmod(r.path, mode_t(r.originalMode)) == 0 else { failed.append(r.path); continue }' not in locker:
+    spec_fail.append('Locker.swift: rollback must report chmod failures instead of silently ignoring them')
+for needle, desc in [
+    ('if handles.isEmpty {', 'lock/rollback must fail loudly when no sandbox extension could be minted'),
+    ('let failed = locker.rollback(records)', 'rollback must consume the failure list'),
+    ('let failed = locker.rollback(target)', 'single rollback must consume the failure list'),
+    ('self.lockRecords.removeAll { failedSet.contains($0.path) }', 'failed rollback records must be kept for retry'),
+    ('self.lockRecords.removeAll { $0.id == target.id }', 'single rollback removes only the restored record'),
+]:
+    if needle not in app_text:
+        spec_fail.append('AdSlayerApp.swift missing: ' + desc)
 
 respring = open(os.path.join(SRC, 'AdSlayer', 'RespringView.swift'), encoding='utf-8').read()
 for needle, desc in [
@@ -266,6 +280,9 @@ for needle, desc in [
     ('LogEntryRow(entry: entry, compact: false)', 'session detail must render separate timestamped rows'),
     ('Text("执行锁定")', 'lock actions merged into results page'),
     ('建议先注销设备清空后台再执行', 'lock confirmation must remind the user to respring first'),
+    ('struct LogWindow: View, Equatable', 'log window must skip re-render when entries are unchanged'),
+    ('LogWindow(entries: model.logs).equatable()', 'log window must be wrapped in .equatable()'),
+    ('CachedSystemInfo.appVersion', 'version/model lookup must be cached outside body'),
     ('private struct AppBucket: Identifiable', 'candidate list must group by app'),
     ('groupedCandidates(', 'candidate list must use app grouping'),
     ('DisclosureGroup', 'app groups must be collapsible'),
