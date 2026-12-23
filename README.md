@@ -380,6 +380,10 @@ python3 scripts/prepush_check.py
 （跨类型误调用、计算属性初值、部署目标 API）都必须在这道关卡内解决；每次推送编译前
 跑一次本脚本，并把新增的编译事故类型补进守卫里。
 
+**编译后不轮询**：触发 Actions 后只执行一次 `gh run list` 拿到本次 run 链接
+（`https://github.com/phyasiko/AdSlayer/actions/runs/<id>`）就返回，由用户自己点开看结果；
+不要循环 `gh run view` 等待，避免空耗 token。
+
 ## 0.2.6 改动
 
 1. **日志窗抬头不再显示软件版本**：`LogEnvironment` 由三行（`AdSlayer x.y.z (1) · iOS · 机型 · arm64` / CPU·内存·组 / 状态点 · 条数）收敛为两行：
