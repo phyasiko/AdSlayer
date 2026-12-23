@@ -11,7 +11,7 @@ import Foundation
 import UIKit
 import AdSlayerCore
 
-struct ScanArchiveItem: Identifiable, Equatable {
+struct ScanArchiveItem: Identifiable, Equatable, Sendable {
     let fileURL: URL
     let savedAt: Date
     let candidateCount: Int

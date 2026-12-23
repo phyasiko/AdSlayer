@@ -55,7 +55,7 @@ final class ScanCollectBox: @unchecked Sendable {
 
 /// One timestamped log line, so the log panel can show each entry as a
 /// separate dated row instead of a wall of undifferentiated text.
-struct LogEntry: Identifiable, Equatable {
+struct LogEntry: Identifiable, Equatable, Sendable {
     let id = UUID()
     let time: Date
     let text: String
@@ -65,7 +65,7 @@ struct LogEntry: Identifiable, Equatable {
 /// One complete operation (a scan, an import, a lock, a rollback) packed into
 /// a single dated session and persisted as one self-contained .log file with
 /// categorized sections inside. One row per file in Settings → Log History.
-struct LogSession: Identifiable, Equatable {
+struct LogSession: Identifiable, Equatable, Sendable {
     let id = UUID()
     let startedAt: Date
     let endedAt: Date
@@ -559,11 +559,17 @@ final class AppModel: ObservableObject {
     }
 
     func restoreReportHistory(_ item: ScanArchiveItem) {
+        guard !scanning, !locking, !importing else {
+            errorText = "正在执行其他操作，请稍后再恢复历史清单"
+            return
+        }
         // 读一份报告可能几百 KB JSON，解码放后台再回主线程。
         diskQueue.async { [weak self] in
             let loaded = ScanArchive.loadReport(item)
             DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
+                // 异步解码期间若开始了新扫描/锁定，放弃这次恢复，避免旧清单覆盖新状态。
+                guard !self.scanning, !self.locking else { return }
                 guard let r = loaded else {
                     self.errorText = "历史清单无法读取：\(item.fileName)"
                     return
@@ -801,7 +807,7 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async { @MainActor [weak self] in
                 guard let self = self else { return }
                 // 只移除真正恢复成功的记录；失败的留着可重试。
-                self.lockRecords.removeAll { failedSet.contains($0.path) }
+                self.lockRecords.removeAll { !failedSet.contains($0.path) }
                 self.saveLockRecords()
                 self.locking = false
                 self.appendLog("rolled back \(okCount), failed \(failed.count)")

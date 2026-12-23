@@ -178,6 +178,7 @@ if '@Published var logs: [LogEntry]' not in app_text or 'func appendLog(_ line: 
 # 一次行为从开始到完成打包成一条会话记录（设置/锁定页按会话展示）
 for needle, desc in [
     ('struct LogSession: Identifiable, Equatable', 'session-packed log model'),
+    ('struct LogSession: Identifiable, Equatable, Sendable', 'log session crosses to disk queue (Sendable)'),
     ('@Published private(set) var sessions: [LogSession]', 'published sessions'),
     ('func beginSession()', 'session start hook'),
     ('func endSession(_ title: String)', 'session end hook'),
@@ -214,6 +215,10 @@ for needle, desc in [
     if needle not in archive:
         spec_fail.append('LogArchive.swift missing: ' + desc)
 
+scanarchive = open(os.path.join(SRC, 'AdSlayer', 'ScanArchive.swift'), encoding='utf-8').read()
+if 'struct ScanArchiveItem: Identifiable, Equatable, Sendable' not in scanarchive:
+    spec_fail.append('ScanArchive.swift: ScanArchiveItem must be Sendable (crosses disk queue)')
+
 # 回滚/锁定：没有访问授权必须明确失败；回滚失败的记录必须保留（不能静默当成功）。
 locker = open(os.path.join(SRC, 'AdSlayerCore', 'Locker.swift'), encoding='utf-8').read()
 if 'guard chmod(r.path, mode_t(r.originalMode)) == 0 else { failed.append(r.path); continue }' not in locker:
@@ -222,11 +227,17 @@ for needle, desc in [
     ('if handles.isEmpty {', 'lock/rollback must fail loudly when no sandbox extension could be minted'),
     ('let failed = locker.rollback(records)', 'rollback must consume the failure list'),
     ('let failed = locker.rollback(target)', 'single rollback must consume the failure list'),
-    ('self.lockRecords.removeAll { failedSet.contains($0.path) }', 'failed rollback records must be kept for retry'),
+    ('self.lockRecords.removeAll { !failedSet.contains($0.path) }', 'failed rollback records must be kept for retry'),
     ('self.lockRecords.removeAll { $0.id == target.id }', 'single rollback removes only the restored record'),
+    ('guard !self.scanning, !self.locking else { return }', 'async report restore must not overwrite a new scan/lock'),
+
 ]:
     if needle not in app_text:
         spec_fail.append('AdSlayerApp.swift missing: ' + desc)
+
+# 反写检查：removeAll 条件必须是「不在失败集合里」（移除成功的），不能反过来。
+if 'self.lockRecords.removeAll { failedSet.contains($0.path) }' in app_text:
+    spec_fail.append('AdSlayerApp.swift: rollback removeAll is inverted (would drop failed records)')
 
 respring = open(os.path.join(SRC, 'AdSlayer', 'RespringView.swift'), encoding='utf-8').read()
 for needle, desc in [
@@ -283,6 +294,7 @@ for needle, desc in [
     ('struct LogWindow: View, Equatable', 'log window must skip re-render when entries are unchanged'),
     ('LogWindow(entries: model.logs).equatable()', 'log window must be wrapped in .equatable()'),
     ('CachedSystemInfo.appVersion', 'version/model lookup must be cached outside body'),
+
     ('private struct AppBucket: Identifiable', 'candidate list must group by app'),
     ('groupedCandidates(', 'candidate list must use app grouping'),
     ('DisclosureGroup', 'app groups must be collapsible'),

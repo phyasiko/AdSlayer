@@ -151,7 +151,7 @@ public final class Locker: @unchecked Sendable {
     /// be restored (empty array = fully restored).
     @discardableResult
     public func rollback(_ record: LockRecord) -> [String] {
-        rollback([record])
+        return rollback([record])
     }
 
     /// Restore a set of previously locked entries using the saved LockRecords.
